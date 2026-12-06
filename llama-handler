@@ -426,25 +426,34 @@ def cmd_reload(args: argparse.Namespace) -> None:
         print(f"Model {model_id}: {final}")
 
 
-def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--host", default=DEFAULT_HOST, help=f"llama-server host (default: {DEFAULT_HOST})")
-    common.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"llama-server port (default: {DEFAULT_PORT})")
-    common.add_argument(
-        "--hf-cache",
-        default=DEFAULT_HF_CACHE,
-        help=f"Host Hugging Face cache directory (default: {DEFAULT_HF_CACHE})",
-    )
-    common.add_argument(
-        "--preset-file",
-        default=DEFAULT_PRESET_REL,
-        help=f"Preset filename inside HF cache (default: {DEFAULT_PRESET_REL})",
-    )
+def _common_parser(suppress_defaults: bool = False) -> argparse.ArgumentParser:
+    """Parent parser carrying the global options.
 
+    Global flags work before *and* after the subcommand. Subparser copies are
+    built with suppress_defaults=True: argparse copies every attribute the
+    subparser namespace holds back onto the root namespace, so real defaults
+    there would clobber values given before the subcommand (e.g.
+    `llama-handler --port 9999 models`). SUPPRESS keeps unset options out of
+    the subnamespace entirely.
+    """
+    p = argparse.ArgumentParser(add_help=False)
+
+    def d(value: Any) -> Any:
+        return argparse.SUPPRESS if suppress_defaults else value
+
+    p.add_argument("--host", default=d(DEFAULT_HOST), help=f"llama-server host (default: {DEFAULT_HOST})")
+    p.add_argument("--port", type=int, default=d(DEFAULT_PORT), help=f"llama-server port (default: {DEFAULT_PORT})")
+    p.add_argument("--hf-cache", default=d(DEFAULT_HF_CACHE), help=f"Host Hugging Face cache directory (default: {DEFAULT_HF_CACHE})")
+    p.add_argument("--preset-file", default=d(DEFAULT_PRESET_REL), help=f"Preset filename inside HF cache (default: {DEFAULT_PRESET_REL})")
+    return p
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = _common_parser(suppress_defaults=True)
     parser = argparse.ArgumentParser(
         prog="llama-handler",
         description="Manage llama.cpp podman containers (ROCm/Vulkan) and live router models.",
-        parents=[common],
+        parents=[_common_parser()],
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
