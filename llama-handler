@@ -147,14 +147,14 @@ def fetch_models(host: str, port: int, reload_presets: bool = False) -> list[dic
 
 
 def resolve_model(models: list[dict[str, Any]], selector: str) -> dict[str, Any]:
+    for m in models:
+        if m.get("id") == selector:
+            return m
     if selector.isdigit():
         idx = int(selector)
         if idx < 1 or idx > len(models):
             die(f"model number {idx} out of range (1..{len(models)}). Run `llama-handler models`.")
         return models[idx - 1]
-    for m in models:
-        if m.get("id") == selector:
-            return m
     die(f"model '{selector}' not found. Run `llama-handler models` to list available models.")
 
 
