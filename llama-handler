@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -235,7 +236,8 @@ def build_create_cmd(
         cmd.extend(["--models-max", str(models_max)])
     if memory_margin is not None:
         cmd.extend(["--models-memory-margin", str(memory_margin)])
-    cmd.extend(extra_args)
+    for extra in extra_args:
+        cmd.extend(shlex.split(extra))
     return cmd
 
 
@@ -466,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--models-max", type=int, default=1, help="Max models loaded simultaneously (default: 1)")
     p_create.add_argument("--memory-margin", type=int, default=None, help="Optional --models-memory-margin in MiB")
     p_create.add_argument("--replace", action="store_true", help="Remove existing container before creating")
-    p_create.add_argument("--extra", action="append", default=[], help="Extra flag passed to llama-server (repeatable)")
+    p_create.add_argument("--extra", action="append", default=[], help="Extra llama-server flag; spaces are split into separate arguments (repeatable)")
     p_create.set_defaults(func=cmd_create)
 
     p_upd = sub.add_parser("update", parents=[common], help="Pull latest image and recreate container")
@@ -474,7 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upd.add_argument("--reset-args", action="store_true", help="Use default create args instead of saved container args")
     p_upd.add_argument("--models-max", type=int, default=1, help="Max models when --reset-args is used (default: 1)")
     p_upd.add_argument("--memory-margin", type=int, default=None, help="Memory margin when --reset-args is used")
-    p_upd.add_argument("--extra", action="append", default=[], help="Extra flag passed to llama-server when --reset-args is used")
+    p_upd.add_argument("--extra", action="append", default=[], help="Extra llama-server flag when --reset-args is used; spaces are split into separate arguments")
     p_upd.set_defaults(func=cmd_update)
 
     p_models = sub.add_parser("models", aliases=["list", "ls"], parents=[common], help="List available models with numbers")
