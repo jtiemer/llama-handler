@@ -95,11 +95,13 @@ def try_api(
     path: str,
     payload: dict[str, Any] | None = None,
     timeout: float = 30.0,
+    quiet: bool = False,
 ) -> dict[str, Any] | None:
     """Issue an API request; return the parsed JSON body, or None on failure.
 
-    Failures print a message to stderr and return None; callers decide whether
-    to exit (via api_request) or degrade gracefully.
+    Failures return None; by default they also print a message to stderr
+    (suppress with quiet=True). Callers decide whether to exit (via
+    api_request) or degrade gracefully.
     """
     url = api_url(host, port, path)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -116,10 +118,12 @@ def try_api(
             msg = parsed.get("error", {}).get("message") or err_body
         except json.JSONDecodeError:
             msg = err_body or exc.reason
-        print(f"error: HTTP {exc.code} from {method} {path}: {msg}", file=sys.stderr)
+        if not quiet:
+            print(f"error: HTTP {exc.code} from {method} {path}: {msg}", file=sys.stderr)
         return None
     except urllib.error.URLError as exc:
-        print(f"error: cannot reach llama-server at {url}: {exc.reason}", file=sys.stderr)
+        if not quiet:
+            print(f"error: cannot reach llama-server at {url}: {exc.reason}", file=sys.stderr)
         return None
 
 
@@ -179,6 +183,25 @@ def wait_for_status(
                 break
         time.sleep(1.0)
     die(f"timed out waiting for '{model_id}' to become {'/'.join(sorted(desired))} (last: {last})")
+
+
+def wait_for_server(host: str, port: int, timeout: float = 30.0) -> bool:
+    """Poll /health until llama-server answers or the timeout elapses."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if try_api(host, port, "GET", "/health", timeout=2.0, quiet=True) is not None:
+            return True
+        time.sleep(1.0)
+    return False
+
+
+def print_container_logs(name: str, tail: int = 30) -> None:
+    """Dump the last `tail` log lines of a container to stderr."""
+    res = run_cmd(["podman", "logs", "--tail", str(tail), name], capture=True, check=False)
+    out = ((res.stdout or "") + (res.stderr or "")).strip()
+    if out:
+        print(f"--- last {tail} log lines of '{name}' ---", file=sys.stderr)
+        print(out, file=sys.stderr)
 
 
 def container_exists(name: str) -> bool:
@@ -304,6 +327,11 @@ def cmd_create(args: argparse.Namespace) -> None:
     )
     print(f"Creating and starting '{name}' ({cfg['image']})...")
     run_cmd(cmd)
+    print(f"Waiting for server health on http://{args.host}:{args.port}...")
+    if not wait_for_server(args.host, args.port):
+        print(f"error: '{name}' did not become healthy within 30s", file=sys.stderr)
+        print_container_logs(name)
+        sys.exit(1)
     print(f"Container '{name}' started on http://{args.host}:{args.port}")
 
 
@@ -321,6 +349,20 @@ def cmd_stop(args: argparse.Namespace) -> None:
         die(f"container '{name}' does not exist")
     run_cmd(["podman", "stop", name])
     print(f"Stopped '{name}'")
+
+
+def cmd_logs(args: argparse.Namespace) -> None:
+    name = BACKENDS[args.backend]["container"]
+    if not container_exists(name):
+        die(f"container '{name}' does not exist")
+    cmd = ["podman", "logs"]
+    if args.follow:
+        cmd.append("--follow")
+    cmd.extend(["--tail", str(args.tail), name])
+    try:
+        run_cmd(cmd)
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 
 def cmd_update(args: argparse.Namespace) -> None:
@@ -364,6 +406,11 @@ def cmd_update(args: argparse.Namespace) -> None:
         )
         print(f"Creating '{name}' with configured arguments...")
         run_cmd(cmd)
+    print(f"Waiting for server health on http://{args.host}:{args.port}...")
+    if not wait_for_server(args.host, args.port):
+        print(f"error: '{name}' did not become healthy within 30s", file=sys.stderr)
+        print_container_logs(name)
+        sys.exit(1)
     print(f"Updated and started '{name}'")
 
 
@@ -490,6 +537,12 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(action, parents=[common], help=help_text)
         p.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
         p.set_defaults(func=fn)
+
+    p_logs = sub.add_parser("logs", parents=[common], help="Show container logs (--follow to stream)")
+    p_logs.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
+    p_logs.add_argument("--tail", type=int, default=50, help="Number of recent lines to show (default: 50)")
+    p_logs.add_argument("--follow", "-f", action="store_true", help="Stream logs until interrupted")
+    p_logs.set_defaults(func=cmd_logs)
 
     p_create = sub.add_parser("create", parents=[common], help="Create and start a rocm or vulkan container")
     p_create.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
