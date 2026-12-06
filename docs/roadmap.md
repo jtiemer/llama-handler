@@ -179,7 +179,7 @@ script as a module. Cruft; delete.
 - [x] `shlex.split` each `--extra` value. Fixes F2.
 - [ ] Post-create/update health gate: poll `/health` for ~30 s; on failure print
   `podman logs --tail 30` and exit non-zero. Add a `logs` subcommand. Fixes F3.
-- [ ] Validate `presets.ini` exists before `create`; fail with the exact expected
+- [x] Validate `presets.ini` exists before `create`; fail with the exact expected
   path. Fixes F4.
 
 ### Phase 2 — Operations and safety

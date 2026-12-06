@@ -270,7 +270,15 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"  loaded: {mid}")
 
 
+def resolve_preset_path(hf_cache: str, preset_file: str) -> Path:
+    """Absolute host path of the presets file that gets mounted into the container."""
+    return Path(hf_cache).expanduser().resolve() / preset_file
+
+
 def cmd_create(args: argparse.Namespace) -> None:
+    preset_path = resolve_preset_path(args.hf_cache, args.preset_file)
+    if not preset_path.is_file():
+        die(f"preset file not found: {preset_path}")
     cfg = BACKENDS[args.backend]
     name = cfg["container"]
     if container_exists(name):
@@ -320,15 +328,24 @@ def cmd_update(args: argparse.Namespace) -> None:
     name = cfg["container"]
     image = cfg["image"]
 
-    print(f"Pulling latest image '{image}'...")
-    run_cmd(["podman", "pull", image])
-
     info = container_info(name)
     saved_cmd: list[str] | None = None
     if info:
         create_cmd = info.get("Config", {}).get("CreateCommand")
         if isinstance(create_cmd, list) and create_cmd and create_cmd[0] == "podman":
             saved_cmd = create_cmd
+
+    # Rebuilding from defaults needs the preset file on the host; fail before
+    # any pull or destructive action. Replaying a saved CreateCommand does not.
+    if not saved_cmd or args.reset_args:
+        preset_path = resolve_preset_path(args.hf_cache, args.preset_file)
+        if not preset_path.is_file():
+            die(f"preset file not found: {preset_path}")
+
+    print(f"Pulling latest image '{image}'...")
+    run_cmd(["podman", "pull", image])
+
+    if info:
         print(f"Removing old container '{name}'...")
         run_cmd(["podman", "rm", "-f", name])
 

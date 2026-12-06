@@ -57,6 +57,8 @@ Common flow:
 
 - The server container binds `0.0.0.0` and the llama-server API has no
   authentication — treat the port as LAN-exposed (tracked in the roadmap, F6).
+- `create` and `update` (rebuild path) fail fast when the preset file is
+  missing on the host, printing the exact expected absolute path.
 
 ## Docs
 
