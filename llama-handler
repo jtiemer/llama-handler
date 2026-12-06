@@ -114,6 +114,18 @@ def try_api(
         if not quiet:
             print(f"error: cannot reach llama-server at {url}: {exc.reason}", file=sys.stderr)
         return None
+    except OSError as exc:
+        # Raw socket failures urllib does not wrap in URLError: e.g.
+        # ConnectionResetError while awaiting the response (rootless podman
+        # accepts the published port before the server inside the container
+        # is ready) or a read timeout. Treat like "not reachable (yet)".
+        if not quiet:
+            print(f"error: cannot reach llama-server at {url}: {exc}", file=sys.stderr)
+        return None
+    except json.JSONDecodeError:
+        if not quiet:
+            print(f"error: invalid JSON response from {url}", file=sys.stderr)
+        return None
 
 
 def api_request(
@@ -161,15 +173,21 @@ def wait_for_status(
     deadline = time.monotonic() + timeout
     last = "unknown"
     while time.monotonic() < deadline:
-        models = fetch_models(host, port, reload_presets=False)
-        for m in models:
-            if m.get("id") == model_id:
-                last = m.get("status", {}).get("value", "unknown")
-                if last in desired:
-                    return last
-                if last == "failed":
-                    die(f"model '{model_id}' entered failed state")
-                break
+        # Tolerate transient network errors (e.g. connection resets while the
+        # server restarts): a single failed poll must not abort the wait.
+        resp = try_api(host, port, "GET", "/models", quiet=True)
+        if resp is not None:
+            models = resp.get("data", [])
+            if not isinstance(models, list):
+                die(f"unexpected /models response: {resp}")
+            for m in models:
+                if m.get("id") == model_id:
+                    last = m.get("status", {}).get("value", "unknown")
+                    if last in desired:
+                        return last
+                    if last == "failed":
+                        die(f"model '{model_id}' entered failed state")
+                    break
         time.sleep(1.0)
     die(f"timed out waiting for '{model_id}' to become {'/'.join(sorted(desired))} (last: {last})")
 
