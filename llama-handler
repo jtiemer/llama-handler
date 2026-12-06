@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""llama-handler: Manage llama.cpp podman containers (ROCm / Vulkan) and live router models."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_HOST = os.environ.get("LLAMA_HANDLER_HOST", "127.0.0.1")
+DEFAULT_PORT = int(os.environ.get("LLAMA_HANDLER_PORT", "8080"))
+DEFAULT_HF_CACHE = os.environ.get(
+    "LLAMA_HANDLER_HF_CACHE", str(Path.home() / ".cache" / "huggingface")
+)
+DEFAULT_PRESET_REL = "presets.ini"
+
+BACKENDS: dict[str, dict[str, Any]] = {
+    "rocm": {
+        "image": "ghcr.io/ggml-org/llama.cpp:server-rocm",
+        "container": "llama-rocm",
+        "devices": ["/dev/kfd", "/dev/dri"],
+    },
+    "vulkan": {
+        "image": "ghcr.io/ggml-org/llama.cpp:server-vulkan",
+        "container": "llama-vulkan",
+        "devices": ["/dev/dri"],
+    },
+}
+
+CAPABILITIES_TEXT = """llama-handler capabilities:
+
+  Info & Status
+    capabilities                 Show this overview of supported commands and defaults
+    status                       Show container states (rocm/vulkan) and server reachability
+
+  Container Lifecycle (backends: rocm | vulkan)
+    create <rocm|vulkan>         Create & start container with GPU devices, HF cache, presets.ini
+                                 Options: --port, --models-max, --memory-margin, --replace
+    start  <rocm|vulkan>         Start an existing stopped container
+    stop   <rocm|vulkan>         Stop a running container
+    update <rocm|vulkan>         Pull latest image and recreate the container (preserving args)
+
+  Live Model Management (against running llama-server router)
+    models [--reload]            List available models with index numbers, status, source, sidecars
+    load   <num|id> [--no-wait]  Load a model by number (from `models`) or model ID
+    unload <num|id> [--no-wait]  Unload a running model by number or model ID
+    reload [num|id]              Without arg: hot-reload presets.ini (`GET /models?reload=1`).
+                                 With arg: unload model, hot-reload presets.ini, and load it again.
+
+Environment overrides:
+  LLAMA_HANDLER_HOST      API host (default: 127.0.0.1)
+  LLAMA_HANDLER_PORT      API / container port (default: 8080)
+  LLAMA_HANDLER_HF_CACHE  Host Hugging Face cache dir (default: ~/.cache/huggingface)
+"""
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def run_cmd(cmd: list[str], capture: bool = False, check: bool = True) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            cmd,
+            text=True,
+            capture_output=capture,
+            check=check,
+        )
+    except FileNotFoundError:
+        die(f"required command not found: {cmd[0]}")
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or "").strip()
+        detail = f": {stderr}" if stderr else f" (exit {exc.returncode})"
+        die(f"command failed: {' '.join(cmd)}{detail}", code=exc.returncode)
+    raise AssertionError("unreachable")
+
+
+def api_url(host: str, port: int, path: str) -> str:
+    return f"http://{host}:{port}{path}"
+
+
+def api_request(
+    host: str,
+    port: int,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 30.0,
+) -> Any:
+    url = api_url(host, port, path)
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(err_body)
+            msg = parsed.get("error", {}).get("message") or err_body
+        except json.JSONDecodeError:
+            msg = err_body or exc.reason
+        die(f"HTTP {exc.code} from {method} {path}: {msg}")
+    except urllib.error.URLError as exc:
+        die(f"cannot reach llama-server at {url}: {exc.reason}")
+
+
+def fetch_models(host: str, port: int, reload_presets: bool = False) -> list[dict[str, Any]]:
+    path = "/models?reload=1" if reload_presets else "/models"
+    resp = api_request(host, port, "GET", path)
+    models = resp.get("data", [])
+    if not isinstance(models, list):
+        die(f"unexpected /models response: {resp}")
+    return models
+
+
+def resolve_model(models: list[dict[str, Any]], selector: str) -> dict[str, Any]:
+    if selector.isdigit():
+        idx = int(selector)
+        if idx < 1 or idx > len(models):
+            die(f"model number {idx} out of range (1..{len(models)}). Run `llama-handler models`.")
+        return models[idx - 1]
+    for m in models:
+        if m.get("id") == selector:
+            return m
+    die(f"model '{selector}' not found. Run `llama-handler models` to list available models.")
+    raise AssertionError("unreachable")
+
+
+def wait_for_status(
+    host: str,
+    port: int,
+    model_id: str,
+    desired: set[str],
+    timeout: float = 180.0,
+) -> str:
+    deadline = time.monotonic() + timeout
+    last = "unknown"
+    while time.monotonic() < deadline:
+        models = fetch_models(host, port, reload_presets=False)
+        for m in models:
+            if m.get("id") == model_id:
+                last = m.get("status", {}).get("value", "unknown")
+                if last in desired:
+                    return last
+                if last == "failed":
+                    die(f"model '{model_id}' entered failed state")
+                break
+        time.sleep(1.0)
+    die(f"timed out waiting for '{model_id}' to become {'/'.join(sorted(desired))} (last: {last})")
+    raise AssertionError("unreachable")
+
+
+def container_exists(name: str) -> bool:
+    res = run_cmd(["podman", "container", "exists", name], capture=True, check=False)
+    return res.returncode == 0
+
+
+def container_info(name: str) -> dict[str, Any] | None:
+    if not container_exists(name):
+        return None
+    res = run_cmd(["podman", "inspect", name], capture=True, check=True)
+    data = json.loads(res.stdout)
+    return data[0] if data else None
+
+
+def build_create_cmd(
+    backend: str,
+    port: int,
+    hf_cache: str,
+    preset_file: str,
+    models_max: int | None,
+    memory_margin: int | None,
+    extra_args: list[str],
+) -> list[str]:
+    cfg = BACKENDS[backend]
+    cache_path = str(Path(hf_cache).expanduser().resolve())
+    cmd = [
+        "podman",
+        "run",
+        "-d",
+        "--name",
+        cfg["container"],
+    ]
+    for dev in cfg["devices"]:
+        cmd.extend(["--device", dev])
+    cmd.extend(
+        [
+            "--annotation",
+            "run.oci.keep_original_groups=1",
+            "--security-opt",
+            "seccomp=unconfined",
+            "--ipc=host",
+            "-v",
+            f"{cache_path}:/root/.cache/huggingface",
+            "-p",
+            f"{port}:8080",
+            cfg["image"],
+            "--models-preset",
+            f"/root/.cache/huggingface/{preset_file}",
+            "--host",
+            "0.0.0.0",
+        ]
+    )
+    if models_max is not None:
+        cmd.extend(["--models-max", str(models_max)])
+    if memory_margin is not None:
+        cmd.extend(["--models-memory-margin", str(memory_margin)])
+    cmd.extend(extra_args)
+    return cmd
+
+
+def cmd_capabilities(_args: argparse.Namespace) -> None:
+    print(CAPABILITIES_TEXT.rstrip())
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    print("Containers:")
+    for backend, cfg in BACKENDS.items():
+        name = cfg["container"]
+        info = container_info(name)
+        if not info:
+            print(f"  {backend:<6}  {name:<13}  not created  ({cfg['image']})")
+            continue
+        state = info.get("State", {}).get("Status", "unknown")
+        image = info.get("ImageName", cfg["image"])
+        print(f"  {backend:<6}  {name:<13}  {state:<11}  ({image})")
+
+    print(f"\nServer ({api_url(args.host, args.port, '')}):")
+    try:
+        models = fetch_models(args.host, args.port, reload_presets=False)
+    except SystemExit:
+        print("  unreachable")
+        return
+    loaded = [m["id"] for m in models if m.get("status", {}).get("value") == "loaded"]
+    print(f"  reachable ({len(models)} models available, {len(loaded)} loaded)")
+    for mid in loaded:
+        print(f"  loaded: {mid}")
+
+
+def cmd_create(args: argparse.Namespace) -> None:
+    cfg = BACKENDS[args.backend]
+    name = cfg["container"]
+    if container_exists(name):
+        if not args.replace:
+            die(f"container '{name}' already exists (use --replace or `update {args.backend}`)")
+        print(f"Removing existing container '{name}'...")
+        run_cmd(["podman", "rm", "-f", name])
+
+    # Stop the sibling backend if it holds the same port
+    other = "vulkan" if args.backend == "rocm" else "rocm"
+    other_info = container_info(BACKENDS[other]["container"])
+    if other_info and other_info.get("State", {}).get("Running"):
+        print(f"Note: sibling container '{BACKENDS[other]['container']}' is running; ensure port {args.port} does not conflict.")
+
+    cmd = build_create_cmd(
+        backend=args.backend,
+        port=args.port,
+        hf_cache=args.hf_cache,
+        preset_file=args.preset_file,
+        models_max=args.models_max,
+        memory_margin=args.memory_margin,
+        extra_args=args.extra,
+    )
+    print(f"Creating and starting '{name}' ({cfg['image']})...")
+    run_cmd(cmd)
+    print(f"Container '{name}' started on http://{args.host}:{args.port}")
+
+
+def cmd_start(args: argparse.Namespace) -> None:
+    name = BACKENDS[args.backend]["container"]
+    if not container_exists(name):
+        die(f"container '{name}' does not exist; run `llama-handler create {args.backend}` first")
+    run_cmd(["podman", "start", name])
+    print(f"Started '{name}'")
+
+
+def cmd_stop(args: argparse.Namespace) -> None:
+    name = BACKENDS[args.backend]["container"]
+    if not container_exists(name):
+        die(f"container '{name}' does not exist")
+    run_cmd(["podman", "stop", name])
+    print(f"Stopped '{name}'")
+
+
+def cmd_update(args: argparse.Namespace) -> None:
+    cfg = BACKENDS[args.backend]
+    name = cfg["container"]
+    image = cfg["image"]
+
+    print(f"Pulling latest image '{image}'...")
+    run_cmd(["podman", "pull", image])
+
+    info = container_info(name)
+    saved_cmd: list[str] | None = None
+    if info:
+        create_cmd = info.get("Config", {}).get("CreateCommand")
+        if isinstance(create_cmd, list) and create_cmd and create_cmd[0] == "podman":
+            saved_cmd = create_cmd
+        print(f"Removing old container '{name}'...")
+        run_cmd(["podman", "rm", "-f", name])
+
+    if saved_cmd and not args.reset_args:
+        print(f"Recreating '{name}' with previous arguments...")
+        run_cmd(saved_cmd)
+    else:
+        cmd = build_create_cmd(
+            backend=args.backend,
+            port=args.port,
+            hf_cache=args.hf_cache,
+            preset_file=args.preset_file,
+            models_max=args.models_max,
+            memory_margin=args.memory_margin,
+            extra_args=args.extra,
+        )
+        print(f"Creating '{name}' with configured arguments...")
+        run_cmd(cmd)
+    print(f"Updated and started '{name}'")
+
+
+def cmd_models(args: argparse.Namespace) -> None:
+    models = fetch_models(args.host, args.port, reload_presets=args.reload)
+    if not models:
+        print("No models reported by llama-server.")
+        return
+
+    print(f"{'#':>2}  {'STATUS':<9}  {'SOURCE':<6}  {'SIDECARS':<10}  MODEL")
+    print(f"{'--':>2}  {'-'*9}  {'-'*6}  {'-'*10}  {'-'*40}")
+    for i, m in enumerate(models, start=1):
+        status = m.get("status", {}).get("value", "unknown")
+        source = m.get("source", "-")
+        sidecars = ",".join(m.get("sidecars") or []) or "-"
+        print(f"{i:>2}  {status:<9}  {source:<6}  {sidecars:<10}  {m.get('id', '?')}")
+
+
+def cmd_load(args: argparse.Namespace) -> None:
+    models = fetch_models(args.host, args.port, reload_presets=False)
+    target = resolve_model(models, args.target)
+    model_id = target["id"]
+    cur_status = target.get("status", {}).get("value")
+    if cur_status == "loaded":
+        print(f"Already loaded: {model_id}")
+        return
+
+    print(f"Loading {model_id}...")
+    api_request(args.host, args.port, "POST", "/models/load", {"model": model_id})
+    if not args.no_wait:
+        final = wait_for_status(args.host, args.port, model_id, {"loaded"}, timeout=args.timeout)
+        print(f"Model {model_id}: {final}")
+
+
+def cmd_unload(args: argparse.Namespace) -> None:
+    models = fetch_models(args.host, args.port, reload_presets=False)
+    target = resolve_model(models, args.target)
+    model_id = target["id"]
+    cur_status = target.get("status", {}).get("value")
+    if cur_status == "unloaded":
+        print(f"Already unloaded: {model_id}")
+        return
+
+    print(f"Unloading {model_id}...")
+    api_request(args.host, args.port, "POST", "/models/unload", {"model": model_id})
+    if not args.no_wait:
+        final = wait_for_status(args.host, args.port, model_id, {"unloaded"}, timeout=args.timeout)
+        print(f"Model {model_id}: {final}")
+
+
+def cmd_reload(args: argparse.Namespace) -> None:
+    if not args.target:
+        models = fetch_models(args.host, args.port, reload_presets=True)
+        print(f"Reloaded presets.ini ({len(models)} models available).")
+        for i, m in enumerate(models, start=1):
+            status = m.get("status", {}).get("value", "unknown")
+            print(f"  {i:>2}. [{status}] {m['id']}")
+        return
+
+    models = fetch_models(args.host, args.port, reload_presets=False)
+    target = resolve_model(models, args.target)
+    model_id = target["id"]
+    cur_status = target.get("status", {}).get("value")
+
+    if cur_status != "unloaded":
+        print(f"Unloading {model_id}...")
+        api_request(args.host, args.port, "POST", "/models/unload", {"model": model_id})
+        wait_for_status(args.host, args.port, model_id, {"unloaded"}, timeout=args.timeout)
+
+    print("Reloading presets.ini...")
+    fetch_models(args.host, args.port, reload_presets=True)
+
+    print(f"Loading {model_id}...")
+    api_request(args.host, args.port, "POST", "/models/load", {"model": model_id})
+    if not args.no_wait:
+        final = wait_for_status(args.host, args.port, model_id, {"loaded"}, timeout=args.timeout)
+        print(f"Model {model_id}: {final}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="llama-handler",
+        description="Manage llama.cpp podman containers (ROCm/Vulkan) and live router models.",
+    )
+    parser.add_argument("--host", default=DEFAULT_HOST, help=f"llama-server host (default: {DEFAULT_HOST})")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"llama-server port (default: {DEFAULT_PORT})")
+    parser.add_argument(
+        "--hf-cache",
+        default=DEFAULT_HF_CACHE,
+        help=f"Host Hugging Face cache directory (default: {DEFAULT_HF_CACHE})",
+    )
+    parser.add_argument(
+        "--preset-file",
+        default=DEFAULT_PRESET_REL,
+        help=f"Preset filename inside HF cache (default: {DEFAULT_PRESET_REL})",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_cap = sub.add_parser("capabilities", aliases=["caps", "help-all"], help="List all script capabilities")
+    p_cap.set_defaults(func=cmd_capabilities)
+
+    p_stat = sub.add_parser("status", help="Show container states and server status")
+    p_stat.set_defaults(func=cmd_status)
+
+    for action, fn, help_text in [
+        ("start", cmd_start, "Start an existing rocm or vulkan container"),
+        ("stop", cmd_stop, "Stop a running rocm or vulkan container"),
+    ]:
+        p = sub.add_parser(action, help=help_text)
+        p.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
+        p.set_defaults(func=fn)
+
+    p_create = sub.add_parser("create", help="Create and start a rocm or vulkan container")
+    p_create.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
+    p_create.add_argument("--models-max", type=int, default=1, help="Max models loaded simultaneously (default: 1)")
+    p_create.add_argument("--memory-margin", type=int, default=None, help="Optional --models-memory-margin in MiB")
+    p_create.add_argument("--replace", action="store_true", help="Remove existing container before creating")
+    p_create.add_argument("--extra", action="append", default=[], help="Extra flag passed to llama-server (repeatable)")
+    p_create.set_defaults(func=cmd_create)
+
+    p_upd = sub.add_parser("update", help="Pull latest image and recreate container")
+    p_upd.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
+    p_upd.add_argument("--reset-args", action="store_true", help="Use default create args instead of saved container args")
+    p_upd.add_argument("--models-max", type=int, default=1, help="Max models when --reset-args is used (default: 1)")
+    p_upd.add_argument("--memory-margin", type=int, default=None, help="Memory margin when --reset-args is used")
+    p_upd.add_argument("--extra", action="append", default=[], help="Extra flag passed to llama-server when --reset-args is used")
+    p_upd.set_defaults(func=cmd_update)
+
+    p_models = sub.add_parser("models", aliases=["list", "ls"], help="List available models with numbers")
+    p_models.add_argument("--reload", action="store_true", help="Reload presets.ini before listing")
+    p_models.set_defaults(func=cmd_models)
+
+    p_load = sub.add_parser("load", help="Load a model by number or ID")
+    p_load.add_argument("target", help="Model number (from `models`) or exact model ID")
+    p_load.add_argument("--no-wait", action="store_true", help="Return immediately without waiting for load")
+    p_load.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
+    p_load.set_defaults(func=cmd_load)
+
+    p_unload = sub.add_parser("unload", help="Unload a model by number or ID")
+    p_unload.add_argument("target", help="Model number (from `models`) or exact model ID")
+    p_unload.add_argument("--no-wait", action="store_true", help="Return immediately without waiting for unload")
+    p_unload.add_argument("--timeout", type=float, default=60.0, help="Wait timeout in seconds (default: 60)")
+    p_unload.set_defaults(func=cmd_unload)
+
+    p_reload = sub.add_parser(
+        "reload",
+        help="Reload presets.ini, or unload + reload presets + load a specific model by number or ID",
+    )
+    p_reload.add_argument("target", nargs="?", default=None, help="Optional model number or ID to cycle")
+    p_reload.add_argument("--no-wait", action="store_true", help="Return immediately after triggering load")
+    p_reload.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
+    p_reload.set_defaults(func=cmd_reload)
+
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

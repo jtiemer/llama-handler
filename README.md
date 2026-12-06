@@ -1,0 +1,64 @@
+# llama-handler
+
+Single-file CLI (Python 3, stdlib only) for managing llama.cpp
+`llama-server` deployments running in **podman** containers on AMD ROCm or
+Vulkan, plus live model management against the server's model-router HTTP API
+(`presets.ini`-driven load/unload/hot-reload).
+
+## Requirements
+
+- `podman`
+- AMD GPU with ROCm support, or a Vulkan-capable GPU
+- A Hugging Face cache directory containing downloaded GGUF models and a
+  `presets.ini` (default: `~/.cache/huggingface/presets.ini`)
+
+## Usage
+
+Global options must come **before** the subcommand:
+
+```
+./llama-handler [--host HOST] [--port PORT] [--hf-cache DIR] [--preset-file NAME] <command> ...
+```
+
+Common flow:
+
+```bash
+./llama-handler create rocm      # create & start the ROCm server container
+./llama-handler models           # list router models with index numbers
+./llama-handler load 3           # load model #3 and wait until loaded
+./llama-handler reload           # hot-reload presets.ini
+./llama-handler status           # container states + server reachability
+```
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `capabilities` (`caps`, `help-all`) | Overview of supported commands and defaults |
+| `status` | Container states (rocm/vulkan) and server reachability |
+| `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--extra` |
+| `start <rocm\|vulkan>` | Start an existing stopped container |
+| `stop <rocm\|vulkan>` | Stop a running container |
+| `update <rocm\|vulkan>` | Pull latest image and recreate the container (preserving previous args; `--reset-args` to use defaults) |
+| `models` (`list`, `ls`) | List available models with index numbers, status, source, sidecars (`--reload` to reload `presets.ini` first) |
+| `load <num\|id>` | Load a model by number or ID (`--no-wait`, `--timeout`) |
+| `unload <num\|id>` | Unload a running model (`--no-wait`, `--timeout`) |
+| `reload [num\|id]` | Without arg: hot-reload `presets.ini`. With arg: unload, reload presets, load again |
+
+## Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LLAMA_HANDLER_HOST` | `127.0.0.1` | llama-server API host |
+| `LLAMA_HANDLER_PORT` | `8080` | llama-server API / container port |
+| `LLAMA_HANDLER_HF_CACHE` | `~/.cache/huggingface` | Host Hugging Face cache directory |
+
+## Notes
+
+- The server container binds `0.0.0.0` and the llama-server API has no
+  authentication — treat the port as LAN-exposed (tracked in the roadmap, F6).
+
+## Docs
+
+- [`docs/roadmap.md`](docs/roadmap.md) — known findings (F1–F13) and the phased
+  improvement plan.
