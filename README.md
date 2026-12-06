@@ -39,9 +39,11 @@ Common flow:
 | `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--lan`, `--restart`, `--extra` |
 | `start <rocm\|vulkan>` | Start an existing stopped container |
 | `stop <rocm\|vulkan>` | Stop a running container |
+| `restart <rocm\|vulkan>` | Restart an existing container |
+| `remove <rocm\|vulkan>` | Remove an existing container (`podman rm -f`) |
 | `logs <rocm\|vulkan>` | Show container logs (`--tail N` recent lines, `--follow`/`-f` to stream) |
 | `update <rocm\|vulkan>` | Pull latest image and recreate the container (preserving previous args; `--reset-args` to use defaults) |
-| `models` (`list`, `ls`) | List available models with index numbers, status, source, sidecars (`--reload` to reload `presets.ini` first) |
+| `models` (`list`, `ls`) | List available models with index numbers, status, source, sidecars (`--reload` to reload `presets.ini` first; `--json` for raw JSON) |
 | `load <num\|id>` | Load a model by number or ID (`--no-wait`, `--timeout`) |
 | `unload <num\|id>` | Unload a running model (`--no-wait`, `--timeout`) |
 | `reload [num\|id]` | Without arg: hot-reload `presets.ini`. With arg: unload, reload presets, load again |

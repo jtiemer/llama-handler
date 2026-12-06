@@ -200,5 +200,4 @@ script as a module. Cruft; delete.
 - [x] Exact-ID match before numeric-index fallback in `resolve_model`. Fixes F11.
 - [x] Re-resolve the model after preset reload in `reload <target>`; clear error when
   it disappeared. Fixes F12.
-- [ ] Add `restart` / `remove` subcommands, `--json` output for `models`; delete the
-  `__pycache__` cruft. Fixes F13.
+- [x] Add `restart` / `remove` container subcommands (mirroring start/stop), `--json` output for `models`, and drop the stray `__pycache__`. Fixes F13.

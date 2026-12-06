@@ -412,6 +412,22 @@ def cmd_stop(args: argparse.Namespace) -> None:
     print(f"Stopped '{name}'")
 
 
+def cmd_restart(args: argparse.Namespace) -> None:
+    name = BACKENDS[args.backend]["container"]
+    if not container_exists(name):
+        die(f"container '{name}' does not exist; run `llama-handler create {args.backend}` first")
+    run_cmd(["podman", "restart", name])
+    print(f"Restarted '{name}'")
+
+
+def cmd_remove(args: argparse.Namespace) -> None:
+    name = BACKENDS[args.backend]["container"]
+    if not container_exists(name):
+        die(f"container '{name}' does not exist")
+    run_cmd(["podman", "rm", "-f", name])
+    print(f"Removed '{name}'")
+
+
 def cmd_logs(args: argparse.Namespace) -> None:
     name = BACKENDS[args.backend]["container"]
     if not container_exists(name):
@@ -480,6 +496,9 @@ def cmd_update(args: argparse.Namespace) -> None:
 def cmd_models(args: argparse.Namespace) -> None:
     preflight_port(args)
     models = fetch_models(args.host, args.port, reload_presets=args.reload)
+    if args.json:
+        print(json.dumps(models, indent=2))
+        return
     if not models:
         print("No models reported by llama-server.")
         return
@@ -600,6 +619,8 @@ def build_parser() -> argparse.ArgumentParser:
     for action, fn, help_text in [
         ("start", cmd_start, "Start an existing rocm or vulkan container"),
         ("stop", cmd_stop, "Stop a running rocm or vulkan container"),
+        ("restart", cmd_restart, "Restart an existing rocm or vulkan container"),
+        ("remove", cmd_remove, "Remove an existing rocm or vulkan container"),
     ]:
         p = sub.add_parser(action, parents=[common], help=help_text)
         p.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
@@ -633,6 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_models = sub.add_parser("models", aliases=["list", "ls"], parents=[common], help="List available models with numbers")
     p_models.add_argument("--reload", action="store_true", help="Reload presets.ini before listing")
+    p_models.add_argument("--json", action="store_true", help="Print the raw model list as JSON")
     p_models.set_defaults(func=cmd_models)
 
     p_load = sub.add_parser("load", parents=[common], help="Load a model by number or ID")
