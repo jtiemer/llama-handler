@@ -28,11 +28,20 @@ BACKENDS: dict[str, dict[str, Any]] = {
         "image": "ghcr.io/ggml-org/llama.cpp:server-rocm",
         "container": "llama-rocm",
         "devices": ["/dev/kfd", "/dev/dri"],
+        # /dev/kfd access needs relaxed group ownership and seccomp isolation.
+        "run_opts": [
+            "--annotation",
+            "run.oci.keep_original_groups=1",
+            "--security-opt",
+            "seccomp=unconfined",
+            "--ipc=host",
+        ],
     },
     "vulkan": {
         "image": "ghcr.io/ggml-org/llama.cpp:server-vulkan",
         "container": "llama-vulkan",
         "devices": ["/dev/dri"],
+        "run_opts": [],
     },
 }
 
@@ -263,6 +272,7 @@ def build_create_cmd(
     models_max: int | None,
     memory_margin: int | None,
     extra_args: list[str],
+    lan: bool = False,
 ) -> list[str]:
     cfg = BACKENDS[backend]
     cache_path = str(Path(hf_cache).expanduser().resolve())
@@ -275,17 +285,13 @@ def build_create_cmd(
     ]
     for dev in cfg["devices"]:
         cmd.extend(["--device", dev])
+    cmd.extend(cfg["run_opts"])
     cmd.extend(
         [
-            "--annotation",
-            "run.oci.keep_original_groups=1",
-            "--security-opt",
-            "seccomp=unconfined",
-            "--ipc=host",
             "-v",
             f"{cache_path}:/root/.cache/huggingface",
             "-p",
-            f"{port}:8080",
+            f"{port}:8080" if lan else f"127.0.0.1:{port}:8080",
             cfg["image"],
             "--models-preset",
             f"/root/.cache/huggingface/{preset_file}",
@@ -293,6 +299,11 @@ def build_create_cmd(
             "0.0.0.0",
         ]
     )
+    if lan:
+        print(
+            "Warning: --lan binds the API to 0.0.0.0; llama-server has no API authentication.",
+            file=sys.stderr,
+        )
     if models_max is not None:
         cmd.extend(["--models-max", str(models_max)])
     if memory_margin is not None:
@@ -364,6 +375,7 @@ def cmd_create(args: argparse.Namespace) -> None:
         models_max=args.models_max,
         memory_margin=args.memory_margin,
         extra_args=args.extra,
+        lan=args.lan,
     )
     print(f"Creating and starting '{name}' ({cfg['image']})...")
     run_cmd(cmd)
@@ -443,6 +455,7 @@ def cmd_update(args: argparse.Namespace) -> None:
             models_max=args.models_max,
             memory_margin=args.memory_margin,
             extra_args=args.extra,
+            lan=args.lan,
         )
         print(f"Creating '{name}' with configured arguments...")
         run_cmd(cmd)
@@ -593,6 +606,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--models-max", type=int, default=1, help="Max models loaded simultaneously (default: 1)")
     p_create.add_argument("--memory-margin", type=int, default=None, help="Optional --models-memory-margin in MiB")
     p_create.add_argument("--replace", action="store_true", help="Remove existing container before creating")
+    p_create.add_argument("--lan", action="store_true", help="Publish the port on 0.0.0.0 instead of 127.0.0.1 (no API auth!)")
     p_create.add_argument("--extra", action="append", default=[], help="Extra llama-server flag; spaces are split into separate arguments (repeatable)")
     p_create.set_defaults(func=cmd_create)
 
@@ -602,6 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upd.add_argument("--models-max", type=int, default=1, help="Max models when --reset-args is used (default: 1)")
     p_upd.add_argument("--memory-margin", type=int, default=None, help="Memory margin when --reset-args is used")
     p_upd.add_argument("--extra", action="append", default=[], help="Extra llama-server flag when --reset-args is used; spaces are split into separate arguments")
+    p_upd.add_argument("--lan", action="store_true", help="Publish the port on 0.0.0.0 instead of 127.0.0.1 when rebuilding (no API auth!)")
     p_upd.set_defaults(func=cmd_update)
 
     p_models = sub.add_parser("models", aliases=["list", "ls"], parents=[common], help="List available models with numbers")

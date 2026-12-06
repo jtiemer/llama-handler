@@ -36,7 +36,7 @@ Common flow:
 |---|---|
 | `capabilities` (`caps`, `help-all`) | Overview of supported commands and defaults |
 | `status` | Container states (rocm/vulkan), published ports, and server reachability |
-| `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--extra` |
+| `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--lan`, `--extra` |
 | `start <rocm\|vulkan>` | Start an existing stopped container |
 | `stop <rocm\|vulkan>` | Stop a running container |
 | `logs <rocm\|vulkan>` | Show container logs (`--tail N` recent lines, `--follow`/`-f` to stream) |
@@ -56,8 +56,9 @@ Common flow:
 
 ## Notes
 
-- The server container binds `0.0.0.0` and the llama-server API has no
-  authentication — treat the port as LAN-exposed (tracked in the roadmap, F6).
+- By default the port is published on `127.0.0.1` only. `create --lan` (or
+  `update --reset-args --lan`) binds `0.0.0.0` instead — llama-server has no
+  API authentication, so only do that on trusted networks.
 - `create` and `update` (rebuild path) fail fast when the preset file is
   missing on the host, printing the exact expected absolute path.
 - Model commands (`models`, `load`, `unload`, `reload`) fall back to a running
