@@ -35,7 +35,7 @@ Common flow:
 | Command | Description |
 |---|---|
 | `capabilities` (`caps`, `help-all`) | Overview of supported commands and defaults |
-| `status` | Container states (rocm/vulkan) and server reachability |
+| `status` | Container states (rocm/vulkan), published ports, and server reachability |
 | `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--extra` |
 | `start <rocm\|vulkan>` | Start an existing stopped container |
 | `stop <rocm\|vulkan>` | Stop a running container |
@@ -60,6 +60,9 @@ Common flow:
   authentication — treat the port as LAN-exposed (tracked in the roadmap, F6).
 - `create` and `update` (rebuild path) fail fast when the preset file is
   missing on the host, printing the exact expected absolute path.
+- Model commands (`models`, `load`, `unload`, `reload`) fall back to a running
+  container's published port when the configured `--port` is unreachable; a note
+  is printed when this happens.
 
 ## Docs
 

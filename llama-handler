@@ -217,6 +217,44 @@ def container_info(name: str) -> dict[str, Any] | None:
     return data[0] if data else None
 
 
+def host_ports_from_info(info: dict[str, Any]) -> list[int]:
+    """Host-side published ports from a `podman inspect` document."""
+    ports = info.get("NetworkSettings", {}).get("Ports") or {}
+    result: list[int] = []
+    for bindings in ports.values():
+        for binding in bindings or []:
+            host_port = binding.get("HostPort")
+            if host_port:
+                try:
+                    result.append(int(host_port))
+                except ValueError:
+                    continue
+    return sorted(result)
+
+
+def preflight_port(args: argparse.Namespace) -> None:
+    """Adopt a running container's published port when the configured one is dead.
+
+    Model commands target --host:--port as configured; if that endpoint does not
+    answer but a running backend container publishes a live one, switch to it
+    (with a note) instead of failing with a confusing error.
+    """
+    if try_api(args.host, args.port, "GET", "/models", quiet=True) is not None:
+        return
+    for cfg in BACKENDS.values():
+        info = container_info(cfg["container"])
+        if not info or not info.get("State", {}).get("Running"):
+            continue
+        for port in host_ports_from_info(info):
+            if port != args.port and try_api(args.host, port, "GET", "/models", quiet=True) is not None:
+                print(
+                    f"Note: port {args.port} is unreachable; using port {port} published by '{cfg['container']}'.",
+                    file=sys.stderr,
+                )
+                args.port = port
+                return
+
+
 def build_create_cmd(
     backend: str,
     port: int,
@@ -278,7 +316,9 @@ def cmd_status(args: argparse.Namespace) -> None:
             continue
         state = info.get("State", {}).get("Status", "unknown")
         image = info.get("ImageName", cfg["image"])
-        print(f"  {backend:<6}  {name:<13}  {state:<11}  ({image})")
+        ports = host_ports_from_info(info)
+        port_note = f"  ports: {', '.join(map(str, ports))}" if ports else ""
+        print(f"  {backend:<6}  {name:<13}  {state:<11}  ({image}){port_note}")
 
     print(f"\nServer ({api_url(args.host, args.port, '')}):")
     resp = try_api(args.host, args.port, "GET", "/models")
@@ -415,6 +455,7 @@ def cmd_update(args: argparse.Namespace) -> None:
 
 
 def cmd_models(args: argparse.Namespace) -> None:
+    preflight_port(args)
     models = fetch_models(args.host, args.port, reload_presets=args.reload)
     if not models:
         print("No models reported by llama-server.")
@@ -430,6 +471,7 @@ def cmd_models(args: argparse.Namespace) -> None:
 
 
 def cmd_load(args: argparse.Namespace) -> None:
+    preflight_port(args)
     models = fetch_models(args.host, args.port, reload_presets=False)
     target = resolve_model(models, args.target)
     model_id = target["id"]
@@ -446,6 +488,7 @@ def cmd_load(args: argparse.Namespace) -> None:
 
 
 def cmd_unload(args: argparse.Namespace) -> None:
+    preflight_port(args)
     models = fetch_models(args.host, args.port, reload_presets=False)
     target = resolve_model(models, args.target)
     model_id = target["id"]
@@ -462,6 +505,7 @@ def cmd_unload(args: argparse.Namespace) -> None:
 
 
 def cmd_reload(args: argparse.Namespace) -> None:
+    preflight_port(args)
     if not args.target:
         models = fetch_models(args.host, args.port, reload_presets=True)
         print(f"Reloaded presets.ini ({len(models)} models available).")

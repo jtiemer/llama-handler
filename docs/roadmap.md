@@ -185,7 +185,7 @@ script as a module. Cruft; delete.
 ### Phase 2 — Operations and safety
 
 - [ ] Optional `--restart unless-stopped`, or emit a quadlet unit. Fixes F5.
-- [ ] Auto-detect host port from the running container's `inspect` for model commands;
+- [x] Auto-detect host port from the running container's `inspect` for model commands;
   show actual bindings in `status`. Fixes F7.
 - [ ] Per-backend security split: vulkan drops `seccomp=unconfined`, `--ipc=host`,
   `/dev/kfd`; default bind to `127.0.0.1` with an explicit `--lan` opt-in and an
