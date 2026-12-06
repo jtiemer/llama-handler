@@ -36,7 +36,7 @@ Common flow:
 |---|---|
 | `capabilities` (`caps`, `help-all`) | Overview of supported commands and defaults |
 | `status` | Container states (rocm/vulkan), published ports, and server reachability |
-| `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--lan`, `--extra` |
+| `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--lan`, `--restart`, `--extra` |
 | `start <rocm\|vulkan>` | Start an existing stopped container |
 | `stop <rocm\|vulkan>` | Stop a running container |
 | `logs <rocm\|vulkan>` | Show container logs (`--tail N` recent lines, `--follow`/`-f` to stream) |
@@ -61,6 +61,9 @@ Common flow:
   API authentication, so only do that on trusted networks.
 - `create` and `update` (rebuild path) fail fast when the preset file is
   missing on the host, printing the exact expected absolute path.
+- `create`/`update --restart[=POLICY]` sets a podman restart policy (bare
+  `--restart` = `unless-stopped`); the `podman-restart` service must be enabled
+  (rootless: `systemctl --user enable --now podman-restart.service`).
 - Model commands (`models`, `load`, `unload`, `reload`) fall back to a running
   container's published port when the configured `--port` is unreachable; a note
   is printed when this happens.
