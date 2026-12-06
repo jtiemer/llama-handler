@@ -190,7 +190,7 @@ script as a module. Cruft; delete.
 - [x] Per-backend security split: vulkan drops `seccomp=unconfined`, `--ipc=host`,
   `/dev/kfd`; default bind to `127.0.0.1` with an explicit `--lan` opt-in and an
   auth warning. Fixes F6.
-- [ ] Generate `capabilities` output from argparse, or delete it in favor of `--help`.
+- [x] Generate `capabilities` output from argparse, or delete it in favor of `--help`.
   Fixes F8.
 
 ### Phase 3 — Polish

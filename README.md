@@ -34,7 +34,7 @@ Common flow:
 
 | Command | Description |
 |---|---|
-| `capabilities` (`caps`, `help-all`) | Overview of supported commands and defaults |
+| `capabilities` (`caps`, `help-all`) | Overview of supported commands and defaults, generated from the parser; `capabilities <command>` prints that command's full help |
 | `status` | Container states (rocm/vulkan), published ports, and server reachability |
 | `create <rocm\|vulkan>` | Create & start container with GPU devices, HF cache, `presets.ini`. Options: `--models-max`, `--memory-margin`, `--replace`, `--lan`, `--restart`, `--extra` |
 | `start <rocm\|vulkan>` | Start an existing stopped container |

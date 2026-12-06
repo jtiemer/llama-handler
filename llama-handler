@@ -23,6 +23,12 @@ DEFAULT_HF_CACHE = os.environ.get(
 )
 DEFAULT_PRESET_REL = "presets.ini"
 
+ENV_VARS = [
+    ("LLAMA_HANDLER_HOST", DEFAULT_HOST, "llama-server API host"),
+    ("LLAMA_HANDLER_PORT", str(DEFAULT_PORT), "llama-server API / container port"),
+    ("LLAMA_HANDLER_HF_CACHE", DEFAULT_HF_CACHE, "host Hugging Face cache directory"),
+]
+
 BACKENDS: dict[str, dict[str, Any]] = {
     "rocm": {
         "image": "ghcr.io/ggml-org/llama.cpp:server-rocm",
@@ -44,32 +50,6 @@ BACKENDS: dict[str, dict[str, Any]] = {
         "run_opts": [],
     },
 }
-
-CAPABILITIES_TEXT = """llama-handler capabilities:
-
-  Info & Status
-    capabilities                 Show this overview of supported commands and defaults
-    status                       Show container states (rocm/vulkan) and server reachability
-
-  Container Lifecycle (backends: rocm | vulkan)
-    create <rocm|vulkan>         Create & start container with GPU devices, HF cache, presets.ini
-                                 Options: --port, --models-max, --memory-margin, --replace
-    start  <rocm|vulkan>         Start an existing stopped container
-    stop   <rocm|vulkan>         Stop a running container
-    update <rocm|vulkan>         Pull latest image and recreate the container (preserving args)
-
-  Live Model Management (against running llama-server router)
-    models [--reload]            List available models with index numbers, status, source, sidecars
-    load   <num|id> [--no-wait]  Load a model by number (from `models`) or model ID
-    unload <num|id> [--no-wait]  Unload a running model by number or model ID
-    reload [num|id]              Without arg: hot-reload presets.ini (`GET /models?reload=1`).
-                                 With arg: unload model, hot-reload presets.ini, and load it again.
-
-Environment overrides:
-  LLAMA_HANDLER_HOST      API host (default: 127.0.0.1)
-  LLAMA_HANDLER_PORT      API / container port (default: 8080)
-  LLAMA_HANDLER_HF_CACHE  Host Hugging Face cache dir (default: ~/.cache/huggingface)
-"""
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -321,8 +301,41 @@ def build_create_cmd(
     return cmd
 
 
-def cmd_capabilities(_args: argparse.Namespace) -> None:
-    print(CAPABILITIES_TEXT.rstrip())
+def cmd_capabilities(args: argparse.Namespace) -> None:
+    """Generate the overview from the argparse parser so it cannot drift."""
+    parser = build_parser()
+    sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    if args.target:
+        subparser = sub_action._name_parser_map.get(args.target)
+        if subparser is None:
+            die(f"unknown command '{args.target}'; run `llama-handler capabilities` for the list")
+        print(subparser.format_help(), end="")
+        return
+
+    print("llama-handler capabilities:")
+    print()
+    print("Commands:")
+    help_by_dest = {a.dest: a.help for a in sub_action._choices_actions}
+    printed: set[int] = set()
+    for name, sub in sub_action._name_parser_map.items():
+        if id(sub) in printed:
+            continue
+        printed.add(id(sub))
+        aliases = [n for n, s in sub_action._name_parser_map.items() if s is sub and n != name]
+        label = name + (f" ({', '.join(aliases)})" if aliases else "")
+        print(f"  {label:<32} {help_by_dest.get(name) or ''}")
+    print()
+    print("Global options (usable before or after the subcommand):")
+    for action in parser._actions:
+        if not action.option_strings or isinstance(action, argparse._SubParsersAction):
+            continue
+        if action.dest == "help":
+            continue
+        print(f"  {'/'.join(action.option_strings):<32} {action.help or ''}")
+    print()
+    print("Environment variables (defaults for the matching global options):")
+    for name, default, desc in ENV_VARS:
+        print(f"  {name:<26} default: {default}  ({desc})")
 
 
 def cmd_status(args: argparse.Namespace) -> None:
@@ -611,6 +624,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_cap = sub.add_parser("capabilities", aliases=["caps", "help-all"], parents=[common], help="List all script capabilities")
+    p_cap.add_argument("target", nargs="?", help="Show full help for one command instead of the overview")
     p_cap.set_defaults(func=cmd_capabilities)
 
     p_stat = sub.add_parser("status", parents=[common], help="Show container states and server status")
