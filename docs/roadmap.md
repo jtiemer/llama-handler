@@ -195,7 +195,7 @@ script as a module. Cruft; delete.
 
 ### Phase 3 — Polish
 
-- [ ] `die() -> NoReturn`; drop the `AssertionError` guards. Replace the
+- [x] `die() -> NoReturn`; drop the `AssertionError` guards. Replace the
   `SystemExit` catch with `try_api() -> dict | None`. Fixes F9, F10.
 - [ ] Exact-ID match before numeric-index fallback in `resolve_model`. Fixes F11.
 - [ ] Re-resolve the model after preset reload in `reload <target>`; clear error when

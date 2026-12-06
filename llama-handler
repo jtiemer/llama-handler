@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 DEFAULT_HOST = os.environ.get("LLAMA_HANDLER_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("LLAMA_HANDLER_PORT", "8080"))
@@ -62,7 +62,7 @@ Environment overrides:
 """
 
 
-def die(msg: str, code: int = 1) -> None:
+def die(msg: str, code: int = 1) -> NoReturn:
     print(f"error: {msg}", file=sys.stderr)
     sys.exit(code)
 
@@ -81,21 +81,25 @@ def run_cmd(cmd: list[str], capture: bool = False, check: bool = True) -> subpro
         stderr = (exc.stderr or "").strip()
         detail = f": {stderr}" if stderr else f" (exit {exc.returncode})"
         die(f"command failed: {' '.join(cmd)}{detail}", code=exc.returncode)
-    raise AssertionError("unreachable")
 
 
 def api_url(host: str, port: int, path: str) -> str:
     return f"http://{host}:{port}{path}"
 
 
-def api_request(
+def try_api(
     host: str,
     port: int,
     method: str,
     path: str,
     payload: dict[str, Any] | None = None,
     timeout: float = 30.0,
-) -> Any:
+) -> dict[str, Any] | None:
+    """Issue an API request; return the parsed JSON body, or None on failure.
+
+    Failures print a message to stderr and return None; callers decide whether
+    to exit (via api_request) or degrade gracefully.
+    """
     url = api_url(host, port, path)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
@@ -111,9 +115,25 @@ def api_request(
             msg = parsed.get("error", {}).get("message") or err_body
         except json.JSONDecodeError:
             msg = err_body or exc.reason
-        die(f"HTTP {exc.code} from {method} {path}: {msg}")
+        print(f"error: HTTP {exc.code} from {method} {path}: {msg}", file=sys.stderr)
+        return None
     except urllib.error.URLError as exc:
-        die(f"cannot reach llama-server at {url}: {exc.reason}")
+        print(f"error: cannot reach llama-server at {url}: {exc.reason}", file=sys.stderr)
+        return None
+
+
+def api_request(
+    host: str,
+    port: int,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    result = try_api(host, port, method, path, payload=payload, timeout=timeout)
+    if result is None:
+        sys.exit(1)
+    return result
 
 
 def fetch_models(host: str, port: int, reload_presets: bool = False) -> list[dict[str, Any]]:
@@ -135,7 +155,6 @@ def resolve_model(models: list[dict[str, Any]], selector: str) -> dict[str, Any]
         if m.get("id") == selector:
             return m
     die(f"model '{selector}' not found. Run `llama-handler models` to list available models.")
-    raise AssertionError("unreachable")
 
 
 def wait_for_status(
@@ -159,7 +178,6 @@ def wait_for_status(
                 break
         time.sleep(1.0)
     die(f"timed out waiting for '{model_id}' to become {'/'.join(sorted(desired))} (last: {last})")
-    raise AssertionError("unreachable")
 
 
 def container_exists(name: str) -> bool:
@@ -238,11 +256,12 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"  {backend:<6}  {name:<13}  {state:<11}  ({image})")
 
     print(f"\nServer ({api_url(args.host, args.port, '')}):")
-    try:
-        models = fetch_models(args.host, args.port, reload_presets=False)
-    except SystemExit:
+    resp = try_api(args.host, args.port, "GET", "/models")
+    if resp is None:
         print("  unreachable")
         return
+    data = resp.get("data")
+    models = data if isinstance(data, list) else []
     loaded = [m["id"] for m in models if m.get("status", {}).get("value") == "loaded"]
     print(f"  reachable ({len(models)} models available, {len(loaded)} loaded)")
     for mid in loaded:
