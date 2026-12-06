@@ -174,7 +174,7 @@ script as a module. Cruft; delete.
 
 ### Phase 1 — Correctness and failure visibility (~40 lines total)
 
-- [ ] Accept global flags after subcommands too (`parents=[common]` on every
+- [x] Accept global flags after subcommands too (`parents=[common]` on every
   subparser). Fixes F1.
 - [ ] `shlex.split` each `--extra` value. Fixes F2.
 - [ ] Post-create/update health gate: poll `/health` for ~30 s; on failure print

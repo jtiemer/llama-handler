@@ -425,40 +425,43 @@ def cmd_reload(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="llama-handler",
-        description="Manage llama.cpp podman containers (ROCm/Vulkan) and live router models.",
-    )
-    parser.add_argument("--host", default=DEFAULT_HOST, help=f"llama-server host (default: {DEFAULT_HOST})")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"llama-server port (default: {DEFAULT_PORT})")
-    parser.add_argument(
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--host", default=DEFAULT_HOST, help=f"llama-server host (default: {DEFAULT_HOST})")
+    common.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"llama-server port (default: {DEFAULT_PORT})")
+    common.add_argument(
         "--hf-cache",
         default=DEFAULT_HF_CACHE,
         help=f"Host Hugging Face cache directory (default: {DEFAULT_HF_CACHE})",
     )
-    parser.add_argument(
+    common.add_argument(
         "--preset-file",
         default=DEFAULT_PRESET_REL,
         help=f"Preset filename inside HF cache (default: {DEFAULT_PRESET_REL})",
     )
 
+    parser = argparse.ArgumentParser(
+        prog="llama-handler",
+        description="Manage llama.cpp podman containers (ROCm/Vulkan) and live router models.",
+        parents=[common],
+    )
+
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_cap = sub.add_parser("capabilities", aliases=["caps", "help-all"], help="List all script capabilities")
+    p_cap = sub.add_parser("capabilities", aliases=["caps", "help-all"], parents=[common], help="List all script capabilities")
     p_cap.set_defaults(func=cmd_capabilities)
 
-    p_stat = sub.add_parser("status", help="Show container states and server status")
+    p_stat = sub.add_parser("status", parents=[common], help="Show container states and server status")
     p_stat.set_defaults(func=cmd_status)
 
     for action, fn, help_text in [
         ("start", cmd_start, "Start an existing rocm or vulkan container"),
         ("stop", cmd_stop, "Stop a running rocm or vulkan container"),
     ]:
-        p = sub.add_parser(action, help=help_text)
+        p = sub.add_parser(action, parents=[common], help=help_text)
         p.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
         p.set_defaults(func=fn)
 
-    p_create = sub.add_parser("create", help="Create and start a rocm or vulkan container")
+    p_create = sub.add_parser("create", parents=[common], help="Create and start a rocm or vulkan container")
     p_create.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
     p_create.add_argument("--models-max", type=int, default=1, help="Max models loaded simultaneously (default: 1)")
     p_create.add_argument("--memory-margin", type=int, default=None, help="Optional --models-memory-margin in MiB")
@@ -466,7 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--extra", action="append", default=[], help="Extra flag passed to llama-server (repeatable)")
     p_create.set_defaults(func=cmd_create)
 
-    p_upd = sub.add_parser("update", help="Pull latest image and recreate container")
+    p_upd = sub.add_parser("update", parents=[common], help="Pull latest image and recreate container")
     p_upd.add_argument("backend", choices=sorted(BACKENDS.keys()), help="Target container backend")
     p_upd.add_argument("--reset-args", action="store_true", help="Use default create args instead of saved container args")
     p_upd.add_argument("--models-max", type=int, default=1, help="Max models when --reset-args is used (default: 1)")
@@ -474,17 +477,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_upd.add_argument("--extra", action="append", default=[], help="Extra flag passed to llama-server when --reset-args is used")
     p_upd.set_defaults(func=cmd_update)
 
-    p_models = sub.add_parser("models", aliases=["list", "ls"], help="List available models with numbers")
+    p_models = sub.add_parser("models", aliases=["list", "ls"], parents=[common], help="List available models with numbers")
     p_models.add_argument("--reload", action="store_true", help="Reload presets.ini before listing")
     p_models.set_defaults(func=cmd_models)
 
-    p_load = sub.add_parser("load", help="Load a model by number or ID")
+    p_load = sub.add_parser("load", parents=[common], help="Load a model by number or ID")
     p_load.add_argument("target", help="Model number (from `models`) or exact model ID")
     p_load.add_argument("--no-wait", action="store_true", help="Return immediately without waiting for load")
     p_load.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
     p_load.set_defaults(func=cmd_load)
 
-    p_unload = sub.add_parser("unload", help="Unload a model by number or ID")
+    p_unload = sub.add_parser("unload", parents=[common], help="Unload a model by number or ID")
     p_unload.add_argument("target", help="Model number (from `models`) or exact model ID")
     p_unload.add_argument("--no-wait", action="store_true", help="Return immediately without waiting for unload")
     p_unload.add_argument("--timeout", type=float, default=60.0, help="Wait timeout in seconds (default: 60)")
@@ -492,6 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_reload = sub.add_parser(
         "reload",
+        parents=[common],
         help="Reload presets.ini, or unload + reload presets + load a specific model by number or ID",
     )
     p_reload.add_argument("target", nargs="?", default=None, help="Optional model number or ID to cycle")

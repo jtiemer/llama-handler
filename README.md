@@ -14,7 +14,7 @@ Vulkan, plus live model management against the server's model-router HTTP API
 
 ## Usage
 
-Global options must come **before** the subcommand:
+Global options may appear before or after the subcommand:
 
 ```
 ./llama-handler [--host HOST] [--port PORT] [--hf-cache DIR] [--preset-file NAME] <command> ...
