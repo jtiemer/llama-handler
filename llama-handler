@@ -434,7 +434,9 @@ def cmd_reload(args: argparse.Namespace) -> None:
         wait_for_status(args.host, args.port, model_id, {"unloaded"}, timeout=args.timeout)
 
     print("Reloading presets.ini...")
-    fetch_models(args.host, args.port, reload_presets=True)
+    models_after = fetch_models(args.host, args.port, reload_presets=True)
+    if not any(m.get("id") == model_id for m in models_after):
+        die(f"model '{model_id}' is no longer listed after reloading presets.ini; fix presets.ini or pick another model")
 
     print(f"Loading {model_id}...")
     api_request(args.host, args.port, "POST", "/models/load", {"model": model_id})

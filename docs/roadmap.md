@@ -198,7 +198,7 @@ script as a module. Cruft; delete.
 - [x] `die() -> NoReturn`; drop the `AssertionError` guards. Replace the
   `SystemExit` catch with `try_api() -> dict | None`. Fixes F9, F10.
 - [x] Exact-ID match before numeric-index fallback in `resolve_model`. Fixes F11.
-- [ ] Re-resolve the model after preset reload in `reload <target>`; clear error when
+- [x] Re-resolve the model after preset reload in `reload <target>`; clear error when
   it disappeared. Fixes F12.
 - [ ] Add `restart` / `remove` subcommands, `--json` output for `models`; delete the
   `__pycache__` cruft. Fixes F13.
