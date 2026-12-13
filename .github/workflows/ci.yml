@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Lint & Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --python ${{ matrix.python-version }} --group dev
+
+      - name: Lint with ruff
+        run: uv run --python ${{ matrix.python-version }} ruff check src tests
+
+      - name: Run pytest
+        run: uv run --python ${{ matrix.python-version }} pytest -v
+
+      - name: Verify PEP 517 build (sdist + wheel)
+        if: matrix.python-version == '3.12'
+        run: uv build
+
+  arch-package-check:
+    name: Arch Linux PKGBUILD check
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git python python-yaml python-jinja python-build \
+            python-installer python-wheel python-hatchling python-pytest
+
+      - name: Build & check Arch package with makepkg
+        run: |
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          su - builder -c "
+            set -euo pipefail
+            mkdir -p /tmp/aur-build
+            cp '$GITHUB_WORKSPACE/packaging/aur/PKGBUILD' /tmp/aur-build/PKGBUILD
+            sed -i \"s|git+https://github.com/jtiemer/llama-handler.git#branch=main|git+file://$GITHUB_WORKSPACE|\" /tmp/aur-build/PKGBUILD
+            cd /tmp/aur-build
+            makepkg --noconfirm
+            ls -lh *.pkg.tar.*
+          "
