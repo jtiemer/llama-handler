@@ -94,8 +94,10 @@ script directly); see Known limitations.
   pytest, pytest-cov, coverage) — uv ignores poetry groups for extras, so the
   harness installs them explicitly (decision D11).
 - Paper: `stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf`
-  (repo root, untracked — never committed; copied into run workspace;
-  `pdftotext` extraction verified: 202 KB text).
+  lives at `tests/benchmark/` on disk but is NOT tracked (repo .gitignore
+  excludes `*.pdf`); place it manually or pass `--paper`. The text test
+  copies it into the run workspace and warns if absent. `pdftotext`
+  extraction verified: 202 KB text.
 - Toolchain: pandoc ✓, lualatex ✓, `scrartcl.cls` ✓, pdftotext ✓,
   python3.14 ✓ (3.14.8 on host). quarto NOT installed and NOT needed
   (pandoc→lualatex→KOMA covers the requested pipeline). node/npm absent →
@@ -251,7 +253,7 @@ script directly); see Known limitations.
 - [x] TASKS.md statuses final; decisions log complete (D1–D11); limitations
       listed below.
 - [x] Commit on branch `benchmark/pi-agent-eval` (no `src/` changes; paper
-      PDF stays untracked).
+      PDF moved to `tests/benchmark/` on disk, stays untracked).
 
 ## Decisions log
 
@@ -280,7 +282,9 @@ script directly); see Known limitations.
   run (benchmarks need post-mortem inspection); `--clean` removes them;
   run-summary + metrics always survive cleanup.
 - **D7 — harness never commits the paper or run artifacts into the repo**;
-  paper is copied per run; all generated state lives in /tmp + metrics dir.
+  the paper PDF was moved to `tests/benchmark/` on disk (2026-12-13) but
+  stays untracked; it is copied per run; all generated state lives in /tmp
+  + metrics dir.
 - **D8 — turn-phase state machine**: `initial` → `nudge` (TASKS.md
   missing/unparsable, once) → `continuation`* (open unblocked tasks) →
   `verify` (suite green, criteria hold, nothing stranded) → `finalize`

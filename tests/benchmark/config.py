@@ -15,8 +15,11 @@ from pathlib import Path
 #: Test order within one config set (user requirement: run in sequence).
 TESTS_ORDER: tuple[str, ...] = ("code", "text")
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_PAPER = _REPO_ROOT / "stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf"
+_BENCH_DIR = Path(__file__).resolve().parent
+#: Paper PDF for the text test. Lives next to the harness on disk but is
+#: NOT tracked (repo .gitignore excludes *.pdf): place it manually or pass
+#: --paper. The text test copies it into each run workspace.
+DEFAULT_PAPER = _BENCH_DIR / "stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf"
 
 
 @dataclass(frozen=True)
