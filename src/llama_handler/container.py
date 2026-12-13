@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import grp
 import json
 import os
 import shlex
 import shutil
+import socket
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -177,6 +180,93 @@ def preflight_port_and_engine(
                 )
                 return candidate_port, cand_engine
     return port, None
+
+
+def probe_tcp_port(host: str, port: int) -> str:
+    """Inspect local TCP bind state for `(host, port)`: `'free'`, `'time_wait'`, or `'in_use'`.
+
+    Distinguishes an active `LISTEN` socket (`'in_use'`) from lingering kernel
+    `TIME_WAIT` sockets (`'time_wait'`) by comparing bind without vs with
+    `SO_REUSEADDR`.
+    """
+    bind_host = host if host in {"127.0.0.1", "0.0.0.0"} else "127.0.0.1"  # noqa: S104 - local probe only
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s1:
+        try:
+            s1.bind((bind_host, port))
+            return "free"
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                return "free"
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s2:
+        s2.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s2.bind((bind_host, port))
+            return "time_wait"
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                return "in_use"
+            return "free"
+
+
+def wait_for_port_free(
+    host: str,
+    port: int,
+    *,
+    time_wait_timeout: float = 65.0,
+    in_use_timeout: float = 5.0,
+    poll_interval: float = 0.5,
+) -> None:
+    """Wait for `(host, port)` to become bindable before starting a container.
+
+    Returns immediately when free. Tolerates brief socket teardown (`in_use`)
+    up to `in_use_timeout` and kernel TCP `TIME_WAIT` up to `time_wait_timeout`
+    with clear stderr status messages.
+    """
+    state = probe_tcp_port(host, port)
+    if state == "free":
+        return
+
+    t0 = time.monotonic()
+    announced_tw = False
+    announced_in_use = False
+    in_use_deadline = t0 + in_use_timeout
+    tw_deadline = t0 + time_wait_timeout
+
+    while True:
+        if state == "free":
+            if announced_tw or announced_in_use:
+                print(f"Port {host}:{port} is now free.", file=sys.stderr)
+            return
+
+        now = time.monotonic()
+        if state == "in_use":
+            if not announced_in_use:
+                print(
+                    f"Waiting briefly for {host}:{port} to be released by previous process...",
+                    file=sys.stderr,
+                )
+                announced_in_use = True
+            if now >= in_use_deadline:
+                die(
+                    f"port {host}:{port} is already in use by another listening process "
+                    "(stop the conflicting process or pass --port <other>)"
+                )
+        else:  # "time_wait"
+            if not announced_tw:
+                print(
+                    f"Waiting for {host}:{port} to clear lingering TCP TIME_WAIT sockets before starting...",
+                    file=sys.stderr,
+                )
+                announced_tw = True
+            if now >= tw_deadline:
+                die(
+                    f"port {host}:{port} remained in TCP TIME_WAIT after {int(time_wait_timeout)}s; "
+                    "retry in a moment or pass --port <other>"
+                )
+
+        time.sleep(poll_interval)
+        state = probe_tcp_port(host, port)
 
 
 def stop_other_running_targets(

@@ -28,8 +28,23 @@ def parse_env_port(name: str, default: int) -> int:
     return port
 
 
+def parse_env_positive_float(name: str, default: float | None) -> float | None:
+    """Parse a positive float from an environment variable, exiting cleanly on invalid input."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        die(f"invalid {name}: {raw!r} (must be a positive number)")
+    if val <= 0:
+        die(f"invalid {name}: {raw!r} (must be > 0)")
+    return val
+
+
 DEFAULT_HOST = os.environ.get("LLAMA_HANDLER_HOST", "127.0.0.1")
 DEFAULT_PORT = parse_env_port("LLAMA_HANDLER_PORT", 8080)
+DEFAULT_HEALTH_TIMEOUT = parse_env_positive_float("LLAMA_HANDLER_HEALTH_TIMEOUT", None)
 DEFAULT_HF_CACHE = os.environ.get(
     "LLAMA_HANDLER_HF_CACHE",
     str(Path.home() / ".cache" / "huggingface"),
@@ -67,6 +82,13 @@ ENV_VARS: list[tuple[str, str, str]] = [
     ("LLAMA_HANDLER_HF_CACHE", DEFAULT_HF_CACHE, "host Hugging Face cache directory"),
     ("LLAMA_HANDLER_CONFIG", DEFAULT_CONFIG_PATH, "master models-config.yaml path"),
     ("LLAMA_HANDLER_METRICS_DIR", DEFAULT_METRICS_DIR, "Parquet performance metrics directory"),
+    (
+        "LLAMA_HANDLER_HEALTH_TIMEOUT",
+        str(DEFAULT_HEALTH_TIMEOUT)
+        if DEFAULT_HEALTH_TIMEOUT is not None
+        else "auto (30s llama / 45s radiance)",
+        "health-gate timeout override in seconds",
+    ),
     ("LLAMA_HANDLER_RUNTIME", DEFAULT_RUNTIME, "container runtime override (auto, podman, docker)"),
     ("RADIANCE_IMAGE", DEFAULT_RADIANCE_IMAGE, "Radiance container image"),
     ("RADIANCE_API_KEY", "<unset>", "optional Radiance API key (required with --lan unless overridden)"),

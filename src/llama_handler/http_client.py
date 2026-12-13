@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
-import urllib.error
-import urllib.request
 from typing import Any
 
 
@@ -25,8 +24,10 @@ def try_api(
 ) -> Any:
     """Issue an API request; return the parsed JSON body, or None on failure.
 
-    Handles raw OSError (ConnectionResetError during container startup, read
-    timeouts) and JSONDecodeError cleanly without raising tracebacks.
+    Uses `http.client.HTTPConnection` without forcing `Connection: close` so
+    the client closes first on ephemeral ports rather than leaving the server
+    port in kernel `TIME_WAIT` right before engine switches. Handles raw
+    `OSError` / `HTTPException` and `JSONDecodeError` cleanly.
     """
     url = api_url(host, port, path)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -35,35 +36,34 @@ def try_api(
         headers["Content-Type"] = "application/json"
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310 - http:// via api_url()
+
+    conn: http.client.HTTPConnection | None = None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - http:// via api_url()
-            body = resp.read().decode("utf-8")
-            return json.loads(body) if body else {}
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace").strip()
-        try:
-            parsed = json.loads(err_body)
-            if isinstance(parsed, dict):
-                err_obj = parsed.get("error")
-                if isinstance(err_obj, dict):
-                    msg = err_obj.get("message") or err_body
-                elif isinstance(err_obj, str):
-                    msg = err_obj
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conn.request(method, path, body=data, headers=headers)
+        resp = conn.getresponse()
+        raw_body = resp.read().decode("utf-8", errors="replace")
+        if resp.status >= 400:
+            err_body = raw_body.strip()
+            try:
+                parsed = json.loads(err_body)
+                if isinstance(parsed, dict):
+                    err_obj = parsed.get("error")
+                    if isinstance(err_obj, dict):
+                        msg = err_obj.get("message") or err_body
+                    elif isinstance(err_obj, str):
+                        msg = err_obj
+                    else:
+                        msg = err_body
                 else:
                     msg = err_body
-            else:
-                msg = err_body
-        except json.JSONDecodeError:
-            msg = err_body or str(exc.reason)
-        if not quiet:
-            print(f"error: HTTP {exc.code} from {method} {path}: {msg}", file=sys.stderr)
-        return None
-    except urllib.error.URLError as exc:
-        if not quiet:
-            print(f"error: cannot reach server at {url}: {exc.reason}", file=sys.stderr)
-        return None
-    except OSError as exc:
+            except json.JSONDecodeError:
+                msg = err_body or resp.reason
+            if not quiet:
+                print(f"error: HTTP {resp.status} from {method} {path}: {msg}", file=sys.stderr)
+            return None
+        return json.loads(raw_body) if raw_body else {}
+    except (http.client.HTTPException, OSError) as exc:
         if not quiet:
             print(f"error: cannot reach server at {url}: {exc}", file=sys.stderr)
         return None
@@ -71,6 +71,9 @@ def try_api(
         if not quiet:
             print(f"error: invalid JSON response from {url}", file=sys.stderr)
         return None
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def api_request(
