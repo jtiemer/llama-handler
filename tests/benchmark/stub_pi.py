@@ -262,7 +262,13 @@ def main() -> int:
                     "turns": PROMPT_COUNT,
                 },
             )
-        elif cmd in {"set_auto_compaction", "set_steering_mode", "set_follow_up_mode", "set_thinking_level"}:
+        elif cmd in {
+            "set_auto_compaction",
+            "set_steering_mode",
+            "set_follow_up_mode",
+            "set_thinking_level",
+            "compact",
+        }:
             _respond(rid, cmd, {"ok": True})
         elif cmd == "abort":
             _respond(rid, "abort", {"aborted": True})

@@ -78,8 +78,8 @@ Fast offline unit tests in [`tests/test_benchmark.py`](../tests/test_benchmark.p
 | `--test-cmd CMD` | `BENCH_TEST_CMD` | `.venv/bin/python -m pytest` | Suite command for `code` test (relative `.venv/...` auto-resolved to absolute path for subagent worktrees) |
 | `--shallow N` | — | *(full clone)* | Shallow clone depth (`>= 1`, for smoke runs) |
 | `--paper PATH` | — | `tests/benchmark/stiglitz-...pdf` | Source PDF for `text` test |
-| `--workspace-root PATH` | `BENCH_WORKSPACE` | `/tmp/lh-bench` | Root directory for run workspaces |
-| `--output-dir PATH` | `BENCH_OUTPUT_DIR` | *(caller cwd)* | Base directory where `benchmark/<TIMESTAMP>-{text,coding}/` folders are dropped |
+| `--workspace-root PATH` | `BENCH_WORKSPACE` | `<output-dir or cwd>/benchmark` | Root directory for live run workspaces (`<STAMP>/`) |
+| `--output-dir PATH` | `BENCH_OUTPUT_DIR` | *(caller cwd)* | Base directory where `benchmark/<TIMESTAMP>-{text,coding}/` artifact folders (and default `<STAMP>/` workspaces) live |
 | `--metrics-dir PATH` | `BENCH_METRICS_DIR` | `llama-handler` default | Output root for `benchmark/` Parquet & summaries |
 | `--min-context TOKENS` | `BENCH_MIN_CONTEXT` | `150000` | Target context growth threshold monitored per test |
 | `--max-turns N` | — | `12` | Max RPC turns per test (`>= 1`) |
@@ -91,7 +91,8 @@ Fast offline unit tests in [`tests/test_benchmark.py`](../tests/test_benchmark.p
 | `--skip-referee` | — | off | Skip the post-run fresh-context referee assessment |
 | `--metrics-selftest` | — | off | Collect a bounded last-hour metrics window and exit |
 | `--pdf-selftest` | — | off | Run minimal KOMA-Script PDF build and exit |
-| `--clean` | — | off | Delete `/tmp` run workspace after copying `run-summary.json` |
+| `--clean` | — | off | Delete run workspace automatically after finishing (exported artifacts & summary kept) |
+| `--keep-workspace` / `--no-clean` | — | off | Keep run workspace without prompting for cleanup on success |
 | `--resume PATH\|latest` | `BENCH_RESUME` | *(off)* | Resume an interrupted run directory (or `latest` under `--workspace-root`): skips completed tests, preserves workspaces/worktrees, repairs and continues the `pi` session |
 | `--resume-fresh-session` | — | off | With `--resume`, preserve existing workspace/git state but start a fresh `pi` session |
 | `--quiet` | — | off | Suppress per-event progress output |
@@ -128,7 +129,7 @@ pi --agent-dir <root>/agent-dir --session-dir <root>/sessions \
 
 - **Isolated agent dir**: `setup_agent_dir()` writes `models.json` (`openai-completions`, zero cost, `supportsUsageInStreaming: true`, `maxTokens` capped to `contextWindow`), `settings.json` (`defaultTools`), `agents/*.md`, and `extensions/subagent/`.
 - **Child inheritance & parallelism**: `PI_CODING_AGENT_DIR`, `PI_BENCH_MAX_CONCURRENCY`, `PI_BENCH_MAX_TASKS`, and `PI_BENCH_REMIND_TASKS=1` are passed in the process environment so spawned subagents inherit exact models/agents/concurrency limits and every completed `subagent` tool result reminds the orchestrator to update `TASKS.md` immediately (keeping `TASKS.md` single-writer and conflict-free).
-- **Context growth**: `set_auto_compaction(false)` is requested (best-effort) so session context can grow naturally toward and past `--min-context` (150k default). Context size is polled via `get_session_stats` (`contextUsage.tokens`) after each turn and recorded in `run-summary.json` (`max_context_tokens`, `context_target_met`). Context is never artificially padded.
+- **Context growth & ceiling protection**: `set_auto_compaction(false)` is requested initially so session context grows naturally past `--min-context` (150k default). Once `--min-context` is reached (or context hits 85% of the model window), auto-compaction is re-enabled; if context hits 90% of the window or a turn ends with `stopReason=length`, the harness triggers manual RPC `compact` so the session finishes instead of stalling at the ceiling. Context size is polled via `get_session_stats` (`contextUsage.tokens`) after each turn (`max_context_tokens`, `context_target_met`). Context is never artificially padded.
 - **RPC framing**: `PiRpcClient` reads JSONL stdout via buffered line iteration, records every line to `transcript.jsonl`, matches responses by `id` while preserving interleaved/early `agent_settled` and error events, and sends `abort` before shutdown if a turn fails to settle.
 
 ### Turn-Phase State Machine
@@ -147,27 +148,30 @@ A test stops when `BENCHMARK_SUMMARY.md` exists **and** `tasks_open_unblocked ==
 ### Workspace & Git Layout
 
 ```text
-/tmp/lh-bench/<YYYYMMDDTHHMMSSZ>/
-├── agent-dir/                 # deterministic models.json, settings.json, agents/, extensions/subagent/
-├── sessions/                  # pi session store
-├── harness.log                # timestamped orchestrator + subagent/TASKS.md/commit milestone log
-├── run-summary.json           # updated incrementally after each completed test
-└── <config-set>/
-    ├── code/
-    │   ├── repo/              # cloned target repo (HEAD on bench/integration; bench/base untouched)
-    │   ├── wt/                # subagent git worktrees (isolated per run/set/test)
-    │   ├── transcript.jsonl   # full RPC stdout JSONL
-    │   └── stderr.log
-    └── text/
-        ├── workspace/         # git-initialized review workspace (paper.pdf, paper.txt, pipeline/preamble.tex)
-        ├── wt/                # subagent git worktrees
-        ├── transcript.jsonl
-        └── stderr.log
+./benchmark/
+├── <YYYYMMDDTHHMMSSZ>/                # live run workspace (cleaned on approval / --clean)
+│   ├── agent-dir/                     # deterministic models.json, settings.json, agents/, extensions/subagent/
+│   ├── sessions/                      # pi session store
+│   ├── harness.log                    # timestamped orchestrator + subagent/TASKS.md/commit milestone log
+│   ├── run-summary.json               # updated incrementally after each completed test
+│   └── <config-set>/
+│       ├── code/
+│       │   ├── repo/                  # cloned target repo (HEAD on bench/integration; bench/base untouched)
+│       │   ├── wt/                    # subagent git worktrees (isolated per run/set/test)
+│       │   ├── transcript.jsonl       # full RPC stdout JSONL
+│       │   └── stderr.log
+│       └── text/
+│           ├── workspace/             # git-initialized review workspace (paper.pdf, paper.txt, pipeline/preamble.tex)
+│           ├── wt/                    # subagent git worktrees
+│           ├── transcript.jsonl
+│           └── stderr.log
+├── <TIMESTAMP>-coding/                # exported coding deliverables + REFEREE_ASSESSMENT.md
+└── <TIMESTAMP>-text/                  # exported text deliverables + REFEREE_ASSESSMENT.md
 ```
 
 - **Workspace setup**: Local git identity and `commit.gpgsign=false` / `tag.gpgsign=false` are configured; scaffolding is committed on `bench/base`, then `bench/integration` is checked out so `bench/base..HEAD` accurately counts agent commits.
 - **Python test deps**: For `code` repos with `pyproject.toml`/`setup.py`, the harness creates `.venv` (excluded via `.git/info/exclude`) and installs `-e .` plus `pytest>=7.1.3,<9`, `pytest-cov>=4,<6`, and `coverage[toml]>=7` explicitly (needed because `rdflib 7.6.0` declares test deps in a Poetry group that `uv` ignores for extras). Non-Python repos skip `.venv` with a warning.
-- **Cleanup policy**: Workspaces are kept by default for post-mortem inspection. `--clean` deletes the run directory after copying `run-summary-<stamp>.json` into `<metrics-dir>/benchmark/`.
+- **Cleanup policy**: When all tests finish successfully in an interactive terminal (unless `--keep-workspace` / `--no-clean` or `LLAMA_HANDLER_NON_INTERACTIVE=1` is set), the harness prompts to delete the working `<STAMP>/` directory while leaving exported `benchmark/<TIMESTAMP>-{text,coding}/` deliverables and `<metrics-dir>/benchmark/` files intact. Pass `--clean` to delete automatically without prompting. Incomplete or failed runs are never auto-deleted unless `--clean` is passed, and print the exact `--resume` command.
 - **Resuming interrupted runs (`--resume`)**: Passing `--resume <run-dir>` or `--resume latest` (or `BENCH_RESUME`) reuses the existing run directory and `stamp`:
   - Tests already marked `ok` or `ok-with-warnings` in `run-summary.json` are skipped.
   - Existing git workspaces, worktrees, branches, `TASKS.md`, `handoff/`, and `chapters/` are preserved without re-cloning or resetting.
@@ -203,11 +207,11 @@ Root-level `/benchmark/` is listed in `.gitignore` so runs invoked from the repo
   ```
 - Placing benchmark files under `<metrics-dir>/benchmark/` keeps them completely separate from `llama-handler metrics` incremental scans (which glob `<metrics-dir>/*.parquet` non-recursively; see [metrics.md](metrics.md)).
 - Missing `pyarrow` or a missing/broken `models-config.yaml` degrades to a warning instead of aborting the run.
-- **Advisory post-checks** (`tasks_*`, `worktrees`, `commits`, `branches`, `handoffs`, `chapters`, `pdf_ok`, `summary_ok`, `transcript_lines`, `stderr_bytes`) are recorded in `run-summary.json` and never fail the harness; setup failures, `pi` process errors, unsettled turns, or turns that end with an engine error (e.g. the engine rejecting `reasoning_effort`) mark a test `failed` and stop the turn loop immediately.
+- **Completion & post-checks**: A test is marked `ok` / `ok-with-warnings` only when all unblocked tasks are done, `BENCHMARK_SUMMARY.md` exists, and (for `text`) `review.pdf` is a valid PDF; otherwise it is marked `incomplete` (exit code `1`, resumable via `--resume`). Setup failures, `pi` process errors, unsettled turns, or turns ending with an engine error mark a test `failed` and stop the turn loop immediately. Advisory counts (`tasks_*`, `worktrees`, `commits`, `branches`, `handoffs`, `chapters`, `pdf_ok`, `summary_ok`, `transcript_lines`, `stderr_bytes`) are recorded in `run-summary.json`.
 
 ## Live Monitoring & Operational Notes
 
-**Track a running benchmark** (`RUN=/tmp/lh-bench/<STAMP>`):
+**Track a running benchmark** (`RUN=./benchmark/<STAMP>`):
 - Orchestrator & milestone progress (subagent role/task start & stop with verdicts/usage, `TASKS.md` progress diffs, key file updates, git commits): `tail -f "$RUN/harness.log"` (also printed to stdout unless `--quiet`)
 - Raw RPC / tool stream: `tail -f "$RUN/p4/<test>/transcript.jsonl" | jq -c 'select(.type == "tool_execution_start" or .type == "tool_execution_end" or .type == "turn_end" or .type == "agent_settled") | {type, toolName, isError}'`
 - Task & git state: `watch -n 5 cat "$RUN/p4/code/repo/TASKS.md"` (or `text/workspace/TASKS.md`), `git -C ... worktree list`, `git -C ... log --oneline bench/base..HEAD`

@@ -620,11 +620,66 @@ def probe_workspace(test: str, repo: Path) -> dict[str, Any]:
     return state
 
 
+def _effective_workspace_root(opts: BenchmarkOptions) -> Path:
+    """Resolve run workspace root (`--workspace-root` or `<output_dir or cwd>/benchmark`)."""
+    if opts.workspace_root is not None:
+        return opts.workspace_root.expanduser().resolve()
+    base = (opts.output_dir or Path.cwd()).expanduser().resolve()
+    return base / "benchmark"
+
+
+def _is_mission_complete(test: str, state: dict[str, Any]) -> bool:
+    """True only when all unblocked tasks are done, summary exists, and (for text) PDF is valid."""
+    if not state.get("summary_ok"):
+        return False
+    if int(state.get("tasks_total") or 0) <= 0:
+        return False
+    if int(state.get("tasks_open_unblocked") or 0) > 0:
+        return False
+    return test != "text" or bool(state.get("pdf_ok"))
+
+
+def _missing_deliverables(test: str, state: dict[str, Any]) -> list[str]:
+    missing: list[str] = []
+    if int(state.get("tasks_total") or 0) <= 0:
+        missing.append("no parsed tasks in TASKS.md")
+    else:
+        open_n = int(state.get("tasks_open_unblocked") or 0)
+        if open_n > 0:
+            missing.append(f"{open_n} open unblocked task(s)")
+    if test == "text" and not state.get("pdf_ok"):
+        missing.append("missing valid review.pdf")
+    if not state.get("summary_ok"):
+        missing.append("missing BENCHMARK_SUMMARY.md")
+    return missing
+
+
+def _should_prompt_cleanup(opts: BenchmarkOptions) -> bool:
+    if opts.clean_workspace or opts.keep_workspace or opts.stub_pi or opts.quiet:
+        return False
+    if os.environ.get("LLAMA_HANDLER_NON_INTERACTIVE", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _prompt_cleanup_workspace(root: Path) -> bool:
+    """Prompt the user on successful completion to remove working files while keeping exported artifacts."""
+    try:
+        ans = input(
+            f"\nI am done — delete working files ({root}), leaving only exported benchmark "
+            "artifacts & metrics? [y/N]: "
+        )
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return ans.strip().lower() in ("y", "yes")
+
+
 def _choose_next(
     test: str, state: dict[str, Any], sent: set[str], test_cmd: str
 ) -> tuple[str | None, str | None]:
     """Pick the next turn prompt from observed state; `(None, None)` = mission complete."""
-    if state["summary_ok"] and state["tasks_open_unblocked"] == 0:
+    if _is_mission_complete(test, state):
         return None, None
     if state["tasks_total"] == 0:
         if "nudge" not in sent:
@@ -821,6 +876,7 @@ def run_one_test(
     output_dir: Path,
     model_id: str,
     log,
+    context_window: int = pi_runner.FALLBACK_CONTEXT_WINDOW,
     resume: bool = False,
     prior_entry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -900,15 +956,10 @@ def run_one_test(
     max_context = int((prior_entry or {}).get("max_context_tokens") or 0)
     pre_state = probe_workspace(test, workdir) if resuming_existing else None
 
-    if (
-        resuming_existing
-        and pre_state is not None
-        and pre_state["summary_ok"]
-        and pre_state["tasks_open_unblocked"] == 0
-    ):
+    if resuming_existing and pre_state is not None and _is_mission_complete(test, pre_state):
         log(
             f"[{test}/{cs_name}] resumed workspace already complete "
-            "(BENCHMARK_SUMMARY.md present, 0 open unblocked tasks); skipping agent turns"
+            "(all unblocked tasks done + deliverables present); skipping agent turns"
         )
         entry["status"] = "ok"
     else:
@@ -966,7 +1017,38 @@ def run_one_test(
             return entry
 
         try:
+            auto_compact_threshold = (
+                min(opts.min_context_tokens, int(context_window * 0.85))
+                if opts.min_context_tokens > 0
+                else int(context_window * 0.85)
+            )
+            force_compact_threshold = int(context_window * 0.90)
+            compact_instructions = (
+                "Preserve exact TASKS.md task statuses, git branches/worktrees, pending merges, "
+                "review findings, and remaining phase deliverables; drop verbose intermediate tool output."
+            )
+            auto_compaction_enabled = False
             client.set_auto_compaction(False)
+            if resuming_existing and session_file is not None:
+                initial_ctx = client.get_context_tokens()
+                if initial_ctx:
+                    max_context = max(max_context, initial_ctx)
+                    if initial_ctx >= auto_compact_threshold:
+                        client.set_auto_compaction(True)
+                        auto_compaction_enabled = True
+                        log(
+                            f"[{test}/{cs_name}] resumed context {initial_ctx}/{context_window}; "
+                            "re-enabled auto-compaction"
+                        )
+                    if initial_ctx >= force_compact_threshold:
+                        log(
+                            f"[{test}/{cs_name}] resumed context {initial_ctx}/{context_window} "
+                            "near ceiling; compacting before turn 1"
+                        )
+                        if client.compact(compact_instructions):
+                            new_ctx = client.get_context_tokens()
+                            log(f"[{test}/{cs_name}] compaction complete (ctx={new_ctx})")
+
             entry["status"] = "ok"
             turn_no = 0
             while turn_no < opts.max_turns:
@@ -985,6 +1067,7 @@ def run_one_test(
                     "turn": turn_no,
                     "settled": result.settled,
                     "aborted": result.aborted,
+                    "length_truncated": result.length_truncated,
                     "events": result.events,
                     "errors": result.errors,
                     "context_tokens": ctx,
@@ -998,16 +1081,39 @@ def run_one_test(
                     log(f"[{test}/{cs_name}] turn {turn_no} did not settle; aborting and stopping")
                     client.abort()
                     break
-                log(f"[{test}/{cs_name}] turn {turn_no} settled (ctx={ctx})")
+                trunc_s = " [stopReason=length]" if result.length_truncated else ""
+                log(f"[{test}/{cs_name}] turn {turn_no} settled (ctx={ctx}){trunc_s}")
 
                 state = probe_workspace(test, workdir)
-                if state["summary_ok"] and state["tasks_open_unblocked"] == 0:
+                if _is_mission_complete(test, state):
                     log(f"[{test}/{cs_name}] mission complete after turn {turn_no}")
                     break
                 if result.errors:
                     entry["status"] = "failed"
                     log(f"[{test}/{cs_name}] turn {turn_no} ended with engine errors; stopping")
                     break
+
+                # Once context target is met (or near the window limit), re-enable auto-compaction
+                # and trigger manual compaction if we are near the ceiling or hit stopReason=length.
+                if not auto_compaction_enabled and (
+                    (opts.min_context_tokens > 0 and max_context >= opts.min_context_tokens)
+                    or (ctx is not None and ctx >= auto_compact_threshold)
+                ):
+                    client.set_auto_compaction(True)
+                    auto_compaction_enabled = True
+                    log(
+                        f"[{test}/{cs_name}] context reached {ctx}/{context_window}; "
+                        "re-enabled auto-compaction"
+                    )
+                if (ctx is not None and ctx >= force_compact_threshold) or result.length_truncated:
+                    reason = "stopReason=length" if result.length_truncated else f"ctx={ctx}/{context_window}"
+                    log(f"[{test}/{cs_name}] triggering manual compaction ({reason})")
+                    if client.compact(compact_instructions):
+                        after_ctx = client.get_context_tokens()
+                        log(f"[{test}/{cs_name}] compaction complete (ctx={after_ctx})")
+                    else:
+                        entry["warnings"].append(f"turn {turn_no}: compaction failed ({reason})")
+
                 nxt, phase = _choose_next(test, state, sent, effective_test_cmd)
                 if nxt is None:
                     log(f"[{test}/{cs_name}] no further work indicated; stopping after turn {turn_no}")
@@ -1108,7 +1214,13 @@ def run_one_test(
             entry["warnings"].append(f"referee assessment failed: {exc}")
             log(f"[{test}/{cs_name}] referee assessment failed: {exc}")
 
-    if entry["status"] == "ok" and entry["warnings"]:
+    if entry["status"] == "ok" and not _is_mission_complete(test, final_state):
+        missing = _missing_deliverables(test, final_state)
+        msg = "mission incomplete: " + (", ".join(missing) or "deliverables missing")
+        entry["status"] = "incomplete"
+        entry["warnings"].append(msg)
+        log(f"[{test}/{cs_name}] {msg}")
+    elif entry["status"] == "ok" and entry["warnings"]:
         entry["status"] = "ok-with-warnings"
     return entry
 
@@ -1148,7 +1260,7 @@ def run_metrics_selftest(opts: BenchmarkOptions) -> int:
 
 
 def run_pdf_selftest(opts: BenchmarkOptions) -> int:
-    ws = opts.workspace_root.expanduser() / "pdf-selftest"
+    ws = _effective_workspace_root(opts) / "pdf-selftest"
     ws.mkdir(parents=True, exist_ok=True)
     ok, detail = review_pipeline.selftest(ws)
     print(f"pdf self-test: {'OK' if ok else 'FAILED'} — {detail}")
@@ -1197,7 +1309,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="code-test suite command (default: $BENCH_TEST_CMD or .venv/bin/python -m pytest)",
     )
     p.add_argument(
-        "--workspace-root", default=None, help="workspace root (default: $BENCH_WORKSPACE or /tmp/lh-bench)"
+        "--workspace-root",
+        default=None,
+        help="run workspace root (default: $BENCH_WORKSPACE or <output-dir or cwd>/benchmark)",
     )
     p.add_argument(
         "--output-dir",
@@ -1235,7 +1349,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--metrics-selftest", action="store_true", help="collect a last-hour metrics window and exit"
     )
     p.add_argument("--pdf-selftest", action="store_true", help="verify the pandoc/KOMA pipeline and exit")
-    p.add_argument("--clean", action="store_true", help="delete workspaces after the run (summary is kept)")
+    p.add_argument(
+        "--clean",
+        action="store_true",
+        help="delete run workspace automatically after finishing (exported artifacts & summary are kept)",
+    )
+    p.add_argument(
+        "--keep-workspace",
+        "--no-clean",
+        dest="keep_workspace",
+        action="store_true",
+        help="keep the run workspace without prompting for cleanup on success",
+    )
     p.add_argument(
         "--resume",
         default=None,
@@ -1294,6 +1419,7 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
     opts.skip_metrics = args.skip_metrics
     opts.skip_referee = args.skip_referee
     opts.clean_workspace = args.clean
+    opts.keep_workspace = args.keep_workspace
     opts.resume_fresh_session = args.resume_fresh_session
     opts.quiet = args.quiet
 
@@ -1317,10 +1443,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.pdf_selftest:
         return run_pdf_selftest(opts)
 
+    ws_root = _effective_workspace_root(opts)
     resuming = bool(opts.resume)
     prior_summary: dict[str, Any] = {}
     if opts.resume:
-        root = resolve_resume_dir(opts.resume, opts.workspace_root)
+        root = resolve_resume_dir(opts.resume, ws_root)
         stamp = root.name
         existing_summary_path = root / "run-summary.json"
         if existing_summary_path.is_file():
@@ -1355,7 +1482,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         config_sets = [config_set_by_name(n) for n in (opts.config_sets or [cs.name for cs in CONFIG_SETS])]
         stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
-        root = opts.workspace_root.expanduser() / stamp
+        root = ws_root / stamp
         root.mkdir(parents=True, exist_ok=True)
 
     engine: pi_runner.EngineInfo | None = None
@@ -1471,6 +1598,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=output_dir,
                 model_id=model_id,
                 log=log,
+                context_window=context_window,
                 resume=resuming,
                 prior_entry=existing_entry,
             )
@@ -1483,8 +1611,13 @@ def main(argv: list[str] | None = None) -> int:
 
     _save_summary()
 
+    all_ok = bool(summary["tests"]) and all(
+        e["status"] in ("ok", "ok-with-warnings") for e in summary["tests"]
+    )
+    deleted_workspace = False
     if opts.clean_workspace:
         shutil.rmtree(root, ignore_errors=True)
+        deleted_workspace = True
 
     # Human-readable summary.
     print()
@@ -1506,10 +1639,18 @@ def main(argv: list[str] | None = None) -> int:
         if entry.get("export_dir"):
             ref_s = " + referee" if entry.get("referee_assessment") else ""
             print(f"      artifacts: {entry['export_dir']}{ref_s}")
-    print(f"  workspace: {root}{' (deleted)' if opts.clean_workspace else ''}")
+    print(f"  workspace: {root}{' (deleted)' if deleted_workspace else ''}")
     print(f"  run summary: {keep_dir / f'run-summary-{stamp}.json'}")
 
-    return 0 if all(e["status"] in ("ok", "ok-with-warnings") for e in summary["tests"]) else 1
+    if not all_ok and not deleted_workspace:
+        print(f"  resume with: uv run python tests/benchmark/run_benchmark.py --resume {root}")
+    elif (
+        all_ok and not deleted_workspace and _should_prompt_cleanup(opts) and _prompt_cleanup_workspace(root)
+    ):
+        shutil.rmtree(root, ignore_errors=True)
+        print(f"  cleaned workspace: {root} (exported artifacts & metrics kept)")
+
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":

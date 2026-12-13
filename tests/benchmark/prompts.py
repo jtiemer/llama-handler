@@ -24,7 +24,7 @@ Status: in-progress            <- flips to `done` when everything is merged/clos
 
 ## Phase 1: <name>
 - [ ] T1.1 <title> — <acceptance criteria, one line>
-  - owner: worker | worktree: /tmp/.../wt/t1-1 | area: <paths you own>
+  - owner: worker | worktree: <worktree_root>/t1-1 | area: <paths you own>
   - [ ] first sub-step
   - [x] second sub-step (done)
   - notes: <latest state, blockers>
@@ -59,7 +59,7 @@ def agents_md_code(
     repo_ref: str,
     repo_name: str,
     test_cmd: str,
-    worktree_root: str = "/tmp/lh-bench/wt",
+    worktree_root: str = "benchmark/wt",
 ) -> str:
     return f"""\
 # AGENTS.md — senior-developer benchmark rules (MANDATORY)
@@ -155,7 +155,7 @@ You orchestrate; subagents do the work. Use the `subagent` tool.
 def agents_md_review(
     cs: ConfigSet,
     paper_name: str,
-    worktree_root: str = "/tmp/lh-bench/wt",
+    worktree_root: str = "benchmark/wt",
 ) -> str:
     pandoc_cmd = " ".join(PANDOC_ARGS)
     return f"""\
@@ -516,7 +516,8 @@ Observed state: TASKS.md has {state["tasks_open"]} open TODO(s) of
 on the current branch beyond base.
 
 Drive the remaining TASKS.md items to done: dispatch subagents (max
-concurrency per AGENTS.md) with handoff docs + fresh /tmp worktrees, run the
+concurrency per AGENTS.md) with handoff docs + fresh worktrees under the
+AGENTS.md worktree root, run the
 adversarial reviews, run the rework loops, and merge approved work into
 `bench/integration` with the suite green after each merge. Update TASKS.md
 immediately after EVERY completed task, subtask, subagent return, review
@@ -567,8 +568,9 @@ paper.pdf):
 2. Write TASKS.md NOW (format in AGENTS.md): critical-review TODOs + at least
    4 chapter TODOs (each chapter = one distinct aspect, disjoint owned areas).
 3. Dispatch chapter-writer subagents in parallel (max {cs.parallelism}
-   concurrent): each in its OWN fresh /tmp worktree (created before dispatch,
-   passed as cwd) with a filled handoff doc from handoff/HANDOFF_TEMPLATE.md.
+   concurrent): each in its OWN fresh worktree under the AGENTS.md worktree
+   root (created before dispatch, passed as cwd) with a filled handoff doc
+   from handoff/HANDOFF_TEMPLATE.md.
 4. Every chapter passes an adversarial chapter-reviewer subagent (fresh
    context); REWORK goes back to the original writer (max 3 attempts, then
    BLOCKED + reasons).
