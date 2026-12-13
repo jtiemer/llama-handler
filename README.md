@@ -77,13 +77,13 @@ skeleton: [`examples/models-config.yaml`](examples/models-config.yaml)).
 | `start` / `stop` / `restart` / `remove` | Container lifecycle (idle-checked; `--force` overrides) |
 | `logs <target> [--tail N] [-f]` | Tail container logs |
 | `update <target>` | Pull image, recreate (replays saved args unless `--reset-args`) |
-| `models` / `list` / `ls` | List models on active engine (`--json`, `--reload`, or `--scan` HF cache) |
+| `models` / `list` / `ls` | List active models (`--json`, `--reload`), `--scan` HF cache, or `models add <owner/repo>` |
 | `load` / `unload` / `reload [target]` | Model lifecycle across both llama.cpp and Radiance (`--park` on Radiance) |
 | `parallel <N> [model]` | Live concurrency cap on Radiance, or re-render + reload `presets.ini` on llama.cpp |
 | `config init\|render\|scan\|show` | Initialize, render Jinja2 configs, scan HF cache, inspect active config |
 
 Global flags `--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`,
-`--hardware-profile` work before **or after** the subcommand.
+`--hardware-profile`, `--runtime` work before **or after** the subcommand.
 
 ## Hardware Profiles
 
