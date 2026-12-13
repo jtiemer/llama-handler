@@ -23,12 +23,12 @@ jobs:
     name: Build Python wheel & source tarball
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
 
       - name: Sync & test before release
         run: |
@@ -46,7 +46,7 @@ jobs:
           git archive --format=tar.gz --prefix="llama-handler-${TAG}/" -o "release-dist/llama-handler-${TAG}-src.tar.gz" HEAD
 
       - name: Upload Python & source artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: python-artifacts
           path: release-dist/*
@@ -63,7 +63,7 @@ jobs:
             git podman python python-yaml python-jinja python-build \
             python-installer python-wheel python-hatchling python-pytest
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -91,7 +91,7 @@ jobs:
           "
 
       - name: Upload Arch package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arch-artifacts
           path: arch-dist/*.pkg.tar.*
@@ -101,10 +101,10 @@ jobs:
     needs: [build-python, build-arch]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: all-artifacts
           merge-multiple: true
