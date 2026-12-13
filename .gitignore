@@ -26,3 +26,10 @@ radiance.yaml
 presets.ini
 !examples/models-config.yaml
 !src/llama_handler/data/models-config.example.yaml
+
+# Local documents / PDFs (any case or compressed/sidecar variant)
+*.[pP][dD][fF]
+*.[pP][dD][fF].*
+
+# Benchmark deliverable output folders dropped into repo root
+/benchmark/

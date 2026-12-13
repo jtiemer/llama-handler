@@ -1,0 +1,202 @@
+# Benchmark Harness (`tests/benchmark/`)
+
+Opt-in end-to-end benchmark harness that drives **[pi-agent](https://github.com/earendil-works/pi)** (`pi`) headlessly in RPC mode against a locally running `llama-handler` engine (`Radiance` or `llama.cpp`) and captures exact wall-clock Parquet inference metrics alongside workspace/process checks.
+
+> The harness lives under `tests/benchmark/` and is **not** part of the distributed `llama_handler` package. It imports from `llama_handler` without modifying `src/`.
+
+## Overview
+
+For each configured **config set** (currently `p4`: max 4 concurrent subagents, 8 tasks per parallel dispatch), the harness runs two autonomous multi-turn missions in sequence:
+
+1. **`code` — Senior-developer repository improvement** (repo-agnostic; default: [RDFLib/rdflib](https://github.com/RDFLib/rdflib) pinned to release `7.6.0`).
+   - Analyzes the repo and runs the baseline test suite.
+   - Maintains a structured `TASKS.md` (≥8 concrete TODOs with disjoint owned file areas).
+   - Dispatches parallel `worker` subagents (capped at config parallelism), each in its own git worktree with a completed handoff document (`handoff/HANDOFF_TEMPLATE.md`).
+   - Runs a fresh-context adversarial `reviewer` subagent on every task result (`APPROVED` / `REWORK`, up to 3 rework attempts before marking `(BLOCKED)`).
+   - Merges approved work into `bench/integration`, keeping the test suite green after every merge, and writes `BENCHMARK_SUMMARY.md`.
+2. **`text` — Academic paper review & PDF build** (paper-agnostic; default path: `tests/benchmark/stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf`, untracked via `.gitignore`).
+   - Extracts `paper.txt` via `pdftotext`, plans a critical review + ≥4 distinct chapters in `TASKS.md`.
+   - Dispatches parallel `chapter-writer` subagents in isolated git worktrees, then adversarial `chapter-reviewer` subagents per chapter.
+   - Merges approved chapters into `bench/integration`, runs parallel `style-editor` consistency passes plus a final serial flow pass.
+   - Assembles `main.md` and builds `review.pdf` through the pinned `pandoc` → `lualatex` → KOMA-Script (`scrartcl`) pipeline with seeded `pipeline/preamble.tex`.
+
+## Prerequisites
+
+- **Live inference server** on `http://127.0.0.1:8080` (or `--base-url`), e.g. `llama-handler use radiance` (supports `RADIANCE_API_KEY` when auth is enabled).
+- **`pi`** (`earendil-works/pi`) on `PATH` (or `--pi-bin` / `PI_BIN`) for live runs. Plumbing/smoke runs use `--stub-pi` and require no `pi` binary or running model.
+- **`git`** and **`uv`** (for `code` Python `.venv` creation).
+- **PDF toolchain** (for `text`): `pandoc`, `lualatex`, KOMA-Script `scrartcl.cls` + `kpsewhich` (Arch: `pacman -S pandoc texlive-core`), and `pdftotext`/`pdfinfo` (`poppler`).
+- **`pyarrow`** (optional extra `.[metrics]`) for windowed Parquet metrics collection.
+- **Paper PDF** (for `text`): place the PDF at the default path or pass `--paper /path/to/paper.pdf` (PDFs are excluded by `.gitignore` and never committed).
+
+## Quickstart
+
+### Standalone CLI
+
+```sh
+# Full live run (all config sets, code then text)
+uv run python tests/benchmark/run_benchmark.py
+
+# Run one test or override repo / paper / context target
+uv run python tests/benchmark/run_benchmark.py --test code --repo https://github.com/RDFLib/rdflib.git --repo-ref 7.6.0
+uv run python tests/benchmark/run_benchmark.py --test text --paper /path/to/paper.pdf --min-context 150000
+
+# Offline plumbing smoke run using the Python RPC stub
+uv run python tests/benchmark/run_benchmark.py --stub-pi --skip-venv --skip-metrics --shallow 1 --max-turns 5 --clean
+
+# Pre-flight self-tests
+uv run python tests/benchmark/run_benchmark.py --metrics-selftest   # last-hour window against live container
+uv run python tests/benchmark/run_benchmark.py --pdf-selftest       # pandoc + lualatex + KOMA scrartcl build
+```
+
+### Pytest Integration
+
+Fast offline unit tests in [`tests/test_benchmark.py`](../tests/test_benchmark.py) run unconditionally during `uv run pytest`. End-to-end benchmark tests are opt-in via `LLAMA_HANDLER_BENCH`:
+
+| Command | Runs |
+|---|---|
+| `uv run pytest` | Fast offline unit tests (end-to-end tests skipped) |
+| `LLAMA_HANDLER_BENCH=1 uv run pytest tests/test_benchmark.py` | Unit tests + offline stub-pi smoke test (`test_benchmark_harness_smoke`) |
+| `LLAMA_HANDLER_BENCH=live uv run pytest tests/test_benchmark.py` | Above + full live run (`test_benchmark_live`, requires `pi` and live engine) |
+
+## CLI Flags & Environment Variables
+
+| CLI Flag | Env Var | Default | Description |
+|---|---|---|---|
+| `--test {code,text} [...]` | — | `code text` | Tests to run in sequence |
+| `--config-set NAME [...]` | — | all (`p4`) | Config set(s) from `config.py::CONFIG_SETS` |
+| `--pi-bin PATH` | `PI_BIN` | `pi` | `pi` executable path |
+| `--base-url URL` | `BENCH_BASE_URL` | `http://127.0.0.1:8080` | Engine API base URL |
+| `--model ID` | `BENCH_MODEL` | *(auto via `/v1/models`)* | Served model ID override |
+| `--repo URL` | — | `https://github.com/RDFLib/rdflib.git` | Git URL or local path for `code` test |
+| `--repo-ref REF` | `BENCH_REPO_REF` | `7.6.0` | Branch or tag checked out for `code` test |
+| `--test-cmd CMD` | `BENCH_TEST_CMD` | `.venv/bin/python -m pytest` | Suite command for `code` test (relative `.venv/...` auto-resolved to absolute path for subagent worktrees) |
+| `--shallow N` | — | *(full clone)* | Shallow clone depth (`>= 1`, for smoke runs) |
+| `--paper PATH` | — | `tests/benchmark/stiglitz-...pdf` | Source PDF for `text` test |
+| `--workspace-root PATH` | `BENCH_WORKSPACE` | `/tmp/lh-bench` | Root directory for run workspaces |
+| `--output-dir PATH` | `BENCH_OUTPUT_DIR` | *(caller cwd)* | Base directory where `benchmark/<TIMESTAMP>-{text,coding}/` folders are dropped |
+| `--metrics-dir PATH` | `BENCH_METRICS_DIR` | `llama-handler` default | Output root for `benchmark/` Parquet & summaries |
+| `--min-context TOKENS` | `BENCH_MIN_CONTEXT` | `150000` | Target context growth threshold monitored per test |
+| `--max-turns N` | — | `12` | Max RPC turns per test (`>= 1`) |
+| `--turn-timeout SEC` | — | `14400` (4h) | Per-turn settle timeout in seconds (`> 0`) |
+| `--python-version VER` | — | `3.14` | Python version passed to `uv venv` |
+| `--stub-pi` | — | off | Use `tests/benchmark/stub_pi.py` instead of real `pi` |
+| `--skip-venv` | — | off | Skip `.venv` + dependency install in `code` setup |
+| `--skip-metrics` | — | off | Skip windowed Parquet metrics collection |
+| `--skip-referee` | — | off | Skip the post-run fresh-context referee assessment |
+| `--metrics-selftest` | — | off | Collect a bounded last-hour metrics window and exit |
+| `--pdf-selftest` | — | off | Run minimal KOMA-Script PDF build and exit |
+| `--clean` | — | off | Delete `/tmp` run workspace after copying `run-summary.json` |
+| `--quiet` | — | off | Suppress per-event progress output |
+
+Additional env vars:
+- `RADIANCE_API_KEY` — forwarded as Bearer token to `/v1/models` / `/props` and written to `<agent-dir>/models.json` (`0o600`) when set.
+- `BENCH_STUB_DEFER_SUMMARY=1` — tells `stub_pi.py` to withhold `BENCHMARK_SUMMARY.md` until prompt 5 so smoke runs exercise `verify` and `finalize` phases.
+
+## Architecture & Mechanics
+
+### Module Layout (`tests/benchmark/`)
+
+| File | Responsibility |
+|---|---|
+| [`config.py`](../tests/benchmark/config.py) | `ConfigSet`, `CONFIG_SETS`, `BenchmarkOptions.from_env()`, `repo_name_from_url()` |
+| [`prompts.py`](../tests/benchmark/prompts.py) | `AGENTS.md` (code & review), `TASKS.md` stubs, `HANDOFF_TEMPLATE`, `AGENT_DEFS` (`worker`, `reviewer`, `chapter-writer`, `chapter-reviewer`, `style-editor`), turn-phase prompts |
+| [`pi_runner.py`](../tests/benchmark/pi_runner.py) | Live engine detection (`detect_engine`), deterministic `<agent-dir>` setup, `PiRpcClient` JSONL RPC driver, context-token polling, auto-compaction toggle |
+| [`stub_pi.py`](../tests/benchmark/stub_pi.py) | Python RPC stub simulating turn events, context growth, and workspace artifacts for offline smoke runs |
+| [`metrics_bench.py`](../tests/benchmark/metrics_bench.py) | Windowed Parquet metrics collector (`collect_window_metrics`) reusing `llama_handler.metrics` |
+| [`artifacts.py`](../tests/benchmark/artifacts.py) | Deliverable export (`benchmark/<TIMESTAMP>-{text,coding}/`, `<TIMESTAMP>-handoff-<X>-to-<Y>.md`) and fresh-context referee runner |
+| [`review_pipeline.py`](../tests/benchmark/review_pipeline.py) | `preflight()`, KOMA-Script `PREAMBLE_TEX`, pinned `PANDOC_ARGS`, `build_pdf()`, `selftest()` |
+| [`run_benchmark.py`](../tests/benchmark/run_benchmark.py) | CLI, workspace setup, `probe_workspace()`, turn-phase state machine, incremental `run-summary.json` |
+| [`subagent_ext/`](../tests/benchmark/subagent_ext/ATTRIBUTION.md) | Vendored pi `subagent` extension (MIT, `earendil-works/pi@d28b92a1e4c1`) patched to read `PI_BENCH_MAX_CONCURRENCY` / `PI_BENCH_MAX_TASKS` |
+
+### Pi RPC & Isolated Agent Directory
+
+Each test spawns one headless `pi` process:
+
+```sh
+pi --agent-dir <root>/agent-dir --session-dir <root>/sessions \
+   --mode rpc --name bench-<test>-<set> --provider bench --model <id> \
+   -a --no-mcp --offline
+```
+
+- **Isolated agent dir**: `setup_agent_dir()` writes `models.json` (`openai-completions`, zero cost, `supportsUsageInStreaming: true`, `maxTokens` capped to `contextWindow`), `settings.json` (`defaultTools`), `agents/*.md`, and `extensions/subagent/`.
+- **Child inheritance & parallelism**: `PI_CODING_AGENT_DIR`, `PI_BENCH_MAX_CONCURRENCY`, and `PI_BENCH_MAX_TASKS` are passed in the process environment so spawned subagents (`pi --mode json -p --no-session`) inherit the exact same models/agents and concurrency limits without modifying user config.
+- **Context growth**: `set_auto_compaction(false)` is requested (best-effort) so session context can grow naturally toward and past `--min-context` (150k default). Context size is polled via `get_session_stats` (`contextUsage.tokens`) after each turn and recorded in `run-summary.json` (`max_context_tokens`, `context_target_met`). Context is never artificially padded.
+- **RPC framing**: `PiRpcClient` reads JSONL stdout via buffered line iteration, records every line to `transcript.jsonl`, matches responses by `id` while preserving interleaved/early `agent_settled` and error events, and sends `abort` before shutdown if a turn fails to settle.
+
+### Turn-Phase State Machine
+
+Turns are steered by parsing the workspace's `TASKS.md` (ignoring fenced code blocks and indented non-task sub-steps, matching `T<phase>.<n>` checkboxes and `(BLOCKED)` markers) plus git/artifact probes:
+
+```text
+initial ─► nudge (once, only if TASKS.md has 0 parsed tasks)
+        ─► continuation* (while open unblocked tasks > 0)
+        ─► verify (once, when all tasks are done or blocked)
+        ─► finalize (once, requests BENCHMARK_SUMMARY.md)
+```
+
+A test stops when `BENCHMARK_SUMMARY.md` exists **and** `tasks_open_unblocked == 0`, when no further phase applies, or when `--max-turns` is reached.
+
+### Workspace & Git Layout
+
+```text
+/tmp/lh-bench/<YYYYMMDDTHHMMSSZ>/
+├── agent-dir/                 # deterministic models.json, settings.json, agents/, extensions/subagent/
+├── sessions/                  # pi session store
+├── harness.log                # timestamped orchestrator log
+├── run-summary.json           # updated incrementally after each completed test
+└── <config-set>/
+    ├── code/
+    │   ├── repo/              # cloned target repo (HEAD on bench/integration; bench/base untouched)
+    │   ├── wt/                # subagent git worktrees (isolated per run/set/test)
+    │   ├── transcript.jsonl   # full RPC stdout JSONL
+    │   └── stderr.log
+    └── text/
+        ├── workspace/         # git-initialized review workspace (paper.pdf, paper.txt, pipeline/preamble.tex)
+        ├── wt/                # subagent git worktrees
+        ├── transcript.jsonl
+        └── stderr.log
+```
+
+- **Workspace setup**: Local git identity and `commit.gpgsign=false` / `tag.gpgsign=false` are configured; scaffolding is committed on `bench/base`, then `bench/integration` is checked out so `bench/base..HEAD` accurately counts agent commits.
+- **Python test deps**: For `code` repos with `pyproject.toml`/`setup.py`, the harness creates `.venv` (excluded via `.git/info/exclude`) and installs `-e .` plus `pytest>=7.1.3,<9`, `pytest-cov>=4,<6`, and `coverage[toml]>=7` explicitly (needed because `rdflib 7.6.0` declares test deps in a Poetry group that `uv` ignores for extras). Non-Python repos skip `.venv` with a warning.
+- **Cleanup policy**: Workspaces are kept by default for post-mortem inspection. `--clean` deletes the run directory after copying `run-summary-<stamp>.json` into `<metrics-dir>/benchmark/`.
+
+### Deliverable Export & Fresh-Context Referee Assessment
+
+After each test completes (and after `end_utc` is recorded for windowed metrics so the benchmark Parquet file is never polluted by referee calls), the harness drops human-inspectable deliverables under `benchmark/` in the caller's working directory (or `--output-dir` / `BENCH_OUTPUT_DIR`):
+
+- **Text task — `benchmark/<TIMESTAMP>-text/`**
+  - Compiled PDF(s) (e.g. `review.pdf`, excluding the input `paper.pdf`)
+  - Created markdown files (`main.md`, `chapters/*.md`, `TASKS.md`, `BENCHMARK_SUMMARY.md`, etc., excluding harness scaffolding)
+  - `REFEREE_ASSESSMENT.md`
+- **Code task — `benchmark/<TIMESTAMP>-coding/`**
+  - Raw documented handoffs as **`<TIMESTAMP>-handoff-<X>-to-<Y>.md`** extracted from every `subagent` tool exchange in `transcript.jsonl` (both outbound assignments such as `orchestrator-to-worker` / `orchestrator-to-reviewer` and inbound reports/verdicts such as `worker-to-orchestrator` / `reviewer-to-orchestrator`, preserving all raw comments plus good and bad assessments), plus any workspace `handoff/*.md` documents
+  - `TASKS.md` and `BENCHMARK_SUMMARY.md`
+  - `REFEREE_ASSESSMENT.md`
+
+Root-level `/benchmark/` is listed in `.gitignore` so runs invoked from the repo root never pollute commits (without affecting `tests/benchmark/`).
+
+**Fresh-context referee (`REFEREE_ASSESSMENT.md`):**
+- Spawned in a **separate `pi` process** with a fresh session directory (`referee-sessions/`) and read-only tools (`read, grep, find, ls, bash`), with zero access to the main session history or orchestrator transcript.
+- Given only the starting task specification, the baseline for comparison (`bench/base` vs `bench/integration` + test suite for `code`; `paper.txt`/`paper.pdf` vs `review.pdf`/`main.md`/`chapters/*.md` for `text`), and explicit instructions to act as a **hard, just, and fair referee**.
+- Captures the referee's final assessment via `get_last_assistant_text` (falling back to `referee-transcript.jsonl`) and writes `REFEREE_ASSESSMENT.md` into the test's output folder. Disable with `--skip-referee` if needed.
+
+### Windowed Metrics & Post-Checks
+
+- After each test finishes, `collect_window_metrics()` parses the running engine container's full logs (so request overlap calculations are exact across window boundaries), slices records whose `stopped_at_utc` (or `started_at_utc` for error/in-flight rows) lies inside `[start_utc, end_utc]`, embeds the content-addressed config snapshot, and writes:
+  ```text
+  <metrics-dir>/benchmark/inference_metrics_benchmark-<test>-<set>_<stamp>.parquet
+  ```
+- Placing benchmark files under `<metrics-dir>/benchmark/` keeps them completely separate from `llama-handler metrics` incremental scans (which glob `<metrics-dir>/*.parquet` non-recursively; see [metrics.md](metrics.md)).
+- Missing `pyarrow` or a missing/broken `models-config.yaml` degrades to a warning instead of aborting the run.
+- **Advisory post-checks** (`tasks_*`, `worktrees`, `commits`, `branches`, `handoffs`, `chapters`, `pdf_ok`, `summary_ok`, `transcript_lines`, `stderr_bytes`) are recorded in `run-summary.json` and never fail the harness; only setup failures, `pi` process errors, or unsettled turns mark a test `failed`.
+
+## Known Limitations & Live-Run Verification Notes
+
+- **First live `pi` run**: Harness plumbing is verified against `stub_pi.py`, live Radiance metrics, and the real KOMA-Script PDF pipeline. On the first live run with `pi` installed, confirm:
+  1. The vendored extension auto-loads from `<agent-dir>/extensions/subagent/`.
+  2. Spawned subagent children inherit `<agent-dir>` via `PI_CODING_AGENT_DIR`.
+  3. Tool calling and `reasoning: true` in `models.json` behave cleanly with the active local engine (adjust `setup_agent_dir()` in `pi_runner.py` if an engine needs a different reasoning/compat setting).
+- **150k context target**: Achieving ≥150k context tokens depends on model behavior (task depth and subagent report volume); the harness monitors and reports `max_context_tokens` / `context_target_met` without artificial prompt padding.
+- **Records without timestamps**: Engine log records lacking both `stopped_at_utc` and `started_at_utc` cannot be placed in a wall-clock window and are excluded from windowed Parquet files.
