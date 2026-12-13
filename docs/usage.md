@@ -2,7 +2,7 @@
 
 Full CLI flags, environment variables, config schema, and package layout.
 Quickstart: [../README.md](../README.md) · Metrics: [metrics.md](metrics.md) ·
-Platform matrix: [compatibility.md](compatibility.md).
+Benchmark: [benchmark.md](benchmark.md) · Platform matrix: [compatibility.md](compatibility.md).
 
 ## Install
 
@@ -20,7 +20,8 @@ Arch Linux AUR: [`packaging/aur/PKGBUILD`](../packaging/aur/PKGBUILD) (`llama-ha
 
 Global flags work **before or after** any subcommand:
 `--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`,
-`--hardware-profile {auto,r9700,strix-halo,generic}`, `--runtime {auto,podman,docker}`.
+`--hardware-profile {auto,r9700,strix-halo,generic}`, `--runtime {auto,podman,docker}`
+(`llama-handler --version` prints the installed version).
 
 | Variable | Default | Meaning |
 |---|---|---|

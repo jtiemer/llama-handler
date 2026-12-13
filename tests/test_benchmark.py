@@ -373,6 +373,111 @@ def test_run_one_test_survives_systemexit_from_metrics_and_config(
     assert Path(entry["referee_assessment"]).is_file()
 
 
+def test_build_pi_cmd_passes_thinking_level(tmp_path: Path) -> None:
+    opts = config.BenchmarkOptions(pi_bin="pi", thinking="low")
+    cmd = pi_runner.build_pi_cmd(
+        opts,
+        agent_dir=tmp_path / "agent",
+        session_dir=tmp_path / "sessions",
+        run_name="bench-code-p4",
+        model_id="qwen4",
+    )
+    assert cmd[cmd.index("--thinking") + 1] == "low"
+    # Default must be engine-safe: pi's own default (medium) is rejected by some templates.
+    default_cmd = pi_runner.build_pi_cmd(
+        config.BenchmarkOptions(pi_bin="pi"),
+        agent_dir=tmp_path / "agent",
+        session_dir=tmp_path / "sessions",
+        run_name="bench-code-p4",
+        model_id="qwen4",
+    )
+    assert default_cmd[default_cmd.index("--thinking") + 1] == "high"
+
+
+def test_record_turn_event_surfaces_engine_errors(tmp_path: Path) -> None:
+    client = pi_runner.PiRpcClient(
+        ["pi"],
+        cwd=tmp_path,
+        env={},
+        transcript=tmp_path / "transcript.jsonl",
+        stderr_log=tmp_path / "stderr.log",
+        turn_timeout_s=1.0,
+        verbose=False,
+    )
+    result = pi_runner.TurnResult()
+    client._record_turn_event(
+        {
+            "type": "turn_end",
+            "message": {"stopReason": "error", "errorMessage": "400: reasoning_effort unsupported"},
+        },
+        result,
+    )
+    assert len(result.errors) == 1
+    assert "400: reasoning_effort unsupported" in result.errors[0]
+    # Bare turn_end (stub_pi) and successful turns produce no errors.
+    client._record_turn_event({"type": "turn_end"}, result)
+    client._record_turn_event({"type": "turn_end", "message": {"stopReason": "stop"}}, result)
+    assert len(result.errors) == 1
+
+
+def test_run_one_test_stops_on_engine_error_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent_prompts: list[list[str]] = []
+
+    class _FakeClient:
+        def __init__(self, cmd, *, cwd, env, transcript, stderr_log, turn_timeout_s, verbose, on_event=None):
+            del on_event
+            sent_prompts.append([])
+
+        def start(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        def set_auto_compaction(self, enabled: bool) -> None:
+            pass
+
+        def send_prompt(self, message: str, *, timeout=None) -> pi_runner.TurnResult:
+            sent_prompts[-1].append(message)
+            return pi_runner.TurnResult(
+                settled=True,
+                errors=["turn ended with engine error: 400: reasoning_effort 'medium' unsupported"],
+            )
+
+        def get_context_tokens(self) -> int:
+            return 4000
+
+        def abort(self) -> None:
+            pass
+
+    monkeypatch.setattr(run_benchmark, "PiRpcClient", _FakeClient)
+    opts = config.BenchmarkOptions(
+        skip_metrics=True,
+        skip_referee=True,
+        max_turns=12,
+        paper=tmp_path / "none.pdf",
+        workspace_root=tmp_path / "ws",
+        output_dir=tmp_path / "out",
+        quiet=True,
+    )
+    entry = run_benchmark.run_one_test(
+        test="text",
+        cs_name="p4",
+        opts=opts,
+        engine=None,
+        agent_dir=tmp_path / "agent-dir",
+        session_dir=tmp_path / "sessions",
+        root=tmp_path / "run",
+        output_dir=tmp_path / "out",
+        model_id="stub-model",
+        log=lambda _m: None,
+    )
+    assert entry["status"] == "failed"
+    # Exactly one prompt: the engine-error turn must not trigger continuation turns.
+    assert len(sent_prompts) == 1 and len(sent_prompts[0]) == 1
+    assert any("engine error" in w for w in entry["warnings"])
+
+
 def test_multi_config_set_isolates_workspaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = _init_local_fixture_repo(tmp_path / "origin-repo")
     two_sets = (
@@ -670,6 +775,7 @@ def test_referee_build_cmd_read_only_and_fresh_context_stub(tmp_path: Path) -> N
         tools=pi_runner.READ_ONLY_TOOLS,
     )
     assert "--tools" in cmd
+    assert cmd[cmd.index("--thinking") + 1] == "high"
     tools_val = cmd[cmd.index("--tools") + 1]
     assert "edit" not in tools_val.split(",")
     assert "write" not in tools_val.split(",")
@@ -700,6 +806,567 @@ def test_referee_build_cmd_read_only_and_fresh_context_stub(tmp_path: Path) -> N
     assert ref_path.is_file()
     assert "Referee Assessment" in ref_path.read_text(encoding="utf-8")
     assert (ws / "referee-transcript.jsonl").is_file()
+
+
+def test_find_and_repair_session_file_handles_dangling_tool_calls_and_truncation(tmp_path: Path) -> None:
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    workdir = tmp_path / "p4" / "text" / "workspace"
+    workdir.mkdir(parents=True)
+
+    # Unrelated session (different name & cwd).
+    other = session_dir / "2026-12-13T21-00-00-000Z_other.jsonl"
+    other.write_text(
+        json.dumps({"type": "session", "version": 3, "timestamp": "2026-12-13T21:00:00Z", "cwd": "/tmp"})
+        + "\n"
+        + json.dumps({"type": "session_info", "id": "aaaa0001", "parentId": None, "name": "bench-code-p4"})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Interrupted session: two toolCalls where only the first got a toolResult, plus a partial last line.
+    sess = session_dir / "2026-12-13T21-42-32-183Z_target.jsonl"
+    entries = [
+        {
+            "type": "session",
+            "version": 3,
+            "id": "sess-1",
+            "timestamp": "2026-12-13T21:42:32.183Z",
+            "cwd": str(workdir),
+        },
+        {
+            "type": "session_info",
+            "id": "20a75d4f",
+            "parentId": None,
+            "timestamp": "2026-12-13T21:42:32.183Z",
+            "name": "bench-text-p4",
+        },
+        {
+            "type": "message",
+            "id": "782f4b42",
+            "parentId": "20a75d4f",
+            "timestamp": "2026-12-13T22:40:09.633Z",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "toolCall", "id": "call-done", "name": "bash", "arguments": {}},
+                    {"type": "toolCall", "id": "call-hung", "name": "subagent", "arguments": {}},
+                ],
+                "stopReason": "toolUse",
+            },
+        },
+        {
+            "type": "message",
+            "id": "e2cd902f",
+            "parentId": "782f4b42",
+            "timestamp": "2026-12-13T22:40:10.000Z",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call-done",
+                "toolName": "bash",
+                "content": [{"type": "text", "text": "ok"}],
+                "isError": False,
+            },
+        },
+    ]
+    sess.write_text(
+        "\n".join(json.dumps(e) for e in entries) + '\n{"type":"message","partial":',
+        encoding="utf-8",
+    )
+
+    found = pi_runner.find_session_for_run(session_dir, run_name="bench-text-p4", workdir=workdir)
+    assert found == sess
+    # Also matches by cwd fallback if run_name differs.
+    assert pi_runner.find_session_for_run(session_dir, run_name="other-name", workdir=workdir) == sess
+
+    info = pi_runner.repair_session_file(sess)
+    assert info["truncated_lines"] == 1
+    assert info["repaired_tool_calls"] == ["call-hung"]
+    assert info["start_utc"] == datetime(2026, 12, 13, 21, 42, 32, 183000, tzinfo=timezone.utc)
+
+    repaired_lines = [json.loads(line) for line in sess.read_text(encoding="utf-8").splitlines()]
+    assert len(repaired_lines) == 5
+    synth = repaired_lines[-1]
+    assert synth["parentId"] == "e2cd902f"
+    assert synth["message"]["role"] == "toolResult"
+    assert synth["message"]["toolCallId"] == "call-hung"
+    assert synth["message"]["toolName"] == "subagent"
+    assert synth["message"]["isError"] is True
+
+    # Idempotent on a second repair pass.
+    info2 = pi_runner.repair_session_file(sess)
+    assert info2["truncated_lines"] == 0
+    assert info2["repaired_tool_calls"] == []
+
+    # build_pi_cmd includes --session when session_file is given.
+    cmd = pi_runner.build_pi_cmd(
+        config.BenchmarkOptions(pi_bin="pi"),
+        agent_dir=tmp_path / "agent",
+        session_dir=session_dir,
+        run_name="bench-text-p4",
+        model_id="qwen4",
+        session_file=sess,
+    )
+    assert cmd[cmd.index("--session") + 1] == str(sess)
+
+
+def test_resolve_resume_dir_explicit_latest_and_validation(tmp_path: Path) -> None:
+    ws_root = tmp_path / "ws"
+    older = ws_root / "20261213T210000Z"
+    newer = ws_root / "20261213T214231Z"
+    not_stamp = ws_root / "pdf-selftest"
+    for d in (older, newer, not_stamp):
+        d.mkdir(parents=True)
+    (newer / "harness.log").write_text("started\n", encoding="utf-8")
+
+    assert run_benchmark.resolve_resume_dir("latest", ws_root) == newer.resolve()
+    assert run_benchmark.resolve_resume_dir(str(newer), ws_root) == newer.resolve()
+
+    with pytest.raises(SystemExit):
+        run_benchmark.resolve_resume_dir(str(tmp_path / "missing"), ws_root)
+    with pytest.raises(SystemExit):
+        run_benchmark.resolve_resume_dir(str(older), ws_root)
+
+
+def test_resume_skips_completed_preserves_workspace_and_repairs_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_root = tmp_path / "ws"
+    run_dir = ws_root / "20261213T214231Z"
+    run_dir.mkdir(parents=True)
+    (run_dir / "harness.log").write_text(
+        "2026-12-13T21:42:31+00:00 === p4/text: starting ===\n", encoding="utf-8"
+    )
+
+    # Seed an interrupted `text` workspace with existing git commit & partial TASKS.md.
+    text_ws = run_dir / "p4" / "text"
+    text_ws.mkdir(parents=True)
+    text_repo, _ = run_benchmark.setup_text_workspace(
+        config.BenchmarkOptions(paper=tmp_path / "missing.pdf"),
+        text_ws,
+        config.CONFIG_SETS[0],
+    )
+    (text_repo / "chapters").mkdir(exist_ok=True)
+    (text_repo / "chapters" / "prior.md").write_text("# Prior Chapter\n", encoding="utf-8")
+    subprocess.run(["git", "add", "chapters/prior.md"], cwd=text_repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "prior progress before kill"],
+        cwd=text_repo,
+        check=True,
+        capture_output=True,
+    )
+    (text_repo / "TASKS.md").write_text(
+        "# TASKS.md\nStatus: in-progress\n\n- [x] T1.1 Done\n- [ ] T2.1 Remaining\n",
+        encoding="utf-8",
+    )
+
+    # Seed an interrupted pi session for p4/text with a dangling toolCall.
+    sess_dir = run_dir / "sessions"
+    sess_dir.mkdir()
+    sess = sess_dir / "2026-12-13T21-42-32-000Z_abc.jsonl"
+    sess.write_text(
+        "\n".join(
+            json.dumps(e)
+            for e in (
+                {
+                    "type": "session",
+                    "version": 3,
+                    "id": "s1",
+                    "timestamp": "2026-12-13T21:42:32.000Z",
+                    "cwd": str(text_repo),
+                },
+                {"type": "session_info", "id": "i1", "parentId": None, "name": "bench-text-p4"},
+                {
+                    "type": "message",
+                    "id": "m1",
+                    "parentId": "i1",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "toolCall", "id": "call-1", "name": "subagent", "arguments": {}}
+                        ],
+                    },
+                },
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Seed run-summary.json marking p4/code as already completed.
+    prior_summary = {
+        "stamp": run_dir.name,
+        "engine": None,
+        "config_sets": ["p4"],
+        "tests": [
+            {
+                "test": "code",
+                "config_set": "p4",
+                "status": "ok",
+                "warnings": [],
+                "turns": [{"turn": 1}],
+                "workspace": str(run_dir / "p4" / "code"),
+            }
+        ],
+        "options": {"tests": ["code", "text"]},
+    }
+    (run_dir / "run-summary.json").write_text(json.dumps(prior_summary), encoding="utf-8")
+
+    monkeypatch.setattr(
+        pi_runner,
+        "detect_engine",
+        lambda _url: (_ for _ in ()).throw(SystemExit(1)),
+    )
+    rc = run_benchmark.main(
+        [
+            "--resume",
+            "latest",
+            "--stub-pi",
+            "--skip-metrics",
+            "--skip-referee",
+            "--max-turns",
+            "4",
+            "--workspace-root",
+            str(ws_root),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--metrics-dir",
+            str(tmp_path / "metrics"),
+            "--quiet",
+        ]
+    )
+    assert rc == 0
+
+    # Prior chapter commit in text workspace must still be intact (not wiped/re-initialized).
+    assert (text_repo / "chapters" / "prior.md").is_file()
+    log_out = subprocess.run(
+        ["git", "log", "--oneline", "bench/base..HEAD"],
+        cwd=text_repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "prior progress before kill" in log_out
+
+    # Dangling tool call in session was repaired.
+    sess_lines = [json.loads(line) for line in sess.read_text(encoding="utf-8").splitlines()]
+    assert sess_lines[-1]["message"]["toolCallId"] == "call-1"
+
+    # p4/code was skipped (never cloned), and p4/text resumed + completed with recovered start_utc.
+    assert not (run_dir / "p4" / "code").exists()
+    summary = json.loads((run_dir / "run-summary.json").read_text(encoding="utf-8"))
+    by_test = {t["test"]: t for t in summary["tests"]}
+    assert set(by_test) == {"code", "text"}
+    assert by_test["code"]["status"] == "ok"
+    assert by_test["text"]["resumed"] is True
+    assert by_test["text"]["start_utc"].startswith("2026-12-13T21:42:32")
+    assert by_test["text"]["status"] in ("ok", "ok-with-warnings")
+
+
+def test_resume_skips_agent_turns_when_workspace_already_complete(tmp_path: Path) -> None:
+    run_dir = tmp_path / "20261213T214231Z"
+    text_ws = run_dir / "p4" / "text"
+    text_ws.mkdir(parents=True)
+    text_repo, _ = run_benchmark.setup_text_workspace(
+        config.BenchmarkOptions(paper=tmp_path / "missing.pdf"),
+        text_ws,
+        config.CONFIG_SETS[0],
+    )
+    (text_repo / "TASKS.md").write_text("# TASKS.md\nStatus: done\n\n- [x] T1.1 Done\n", encoding="utf-8")
+    (text_repo / "BENCHMARK_SUMMARY.md").write_text("# Summary\nAll done.\n", encoding="utf-8")
+    (text_repo / "main.md").write_text("# Review\n", encoding="utf-8")
+    (text_repo / "review.pdf").write_bytes(b"%PDF-1.7\n% ok\n")
+
+    opts = config.BenchmarkOptions(
+        skip_metrics=True,
+        skip_referee=True,
+        paper=tmp_path / "missing.pdf",
+        quiet=True,
+    )
+    entry = run_benchmark.run_one_test(
+        test="text",
+        cs_name="p4",
+        opts=opts,
+        engine=None,
+        agent_dir=run_dir / "agent-dir",
+        session_dir=run_dir / "sessions",
+        root=run_dir,
+        output_dir=tmp_path / "out",
+        model_id="stub-model",
+        log=lambda _m: None,
+        resume=True,
+    )
+    assert entry["status"] == "ok"
+    assert entry["resumed"] is True
+    assert entry["turns"] == []
+    assert "review.pdf" in entry["exported_files"]
+
+
+def test_resume_without_summary_infers_text_only_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws_root = tmp_path / "ws"
+    run_dir = ws_root / "20261213T214231Z"
+    text_ws = run_dir / "p4" / "text"
+    text_ws.mkdir(parents=True)
+    run_benchmark.setup_text_workspace(
+        config.BenchmarkOptions(paper=tmp_path / "missing.pdf"),
+        text_ws,
+        config.CONFIG_SETS[0],
+    )
+    (run_dir / "harness.log").write_text(
+        "2026-12-13T21:42:31+00:00 === p4/text: starting ===\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        pi_runner,
+        "detect_engine",
+        lambda _url: (_ for _ in ()).throw(SystemExit(1)),
+    )
+    rc = run_benchmark.main(
+        [
+            "--resume",
+            str(run_dir),
+            "--stub-pi",
+            "--skip-metrics",
+            "--skip-referee",
+            "--max-turns",
+            "4",
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--metrics-dir",
+            str(tmp_path / "metrics"),
+            "--quiet",
+        ]
+    )
+    assert rc == 0
+    assert not (run_dir / "p4" / "code").exists()
+    summary = json.loads((run_dir / "run-summary.json").read_text(encoding="utf-8"))
+    assert [t["test"] for t in summary["tests"]] == ["text"]
+    assert summary["tests"][0]["start_utc"].startswith("2026-12-13T21:42:31")
+
+
+def test_progress_tracker_logs_subagents_tasks_diffs_files_and_commits(tmp_path: Path) -> None:
+    ws = tmp_path / "text"
+    ws.mkdir()
+    workdir, _ = run_benchmark.setup_text_workspace(
+        config.BenchmarkOptions(paper=tmp_path / "missing.pdf"),
+        ws,
+        config.CONFIG_SETS[0],
+    )
+    logs: list[str] = []
+    tracker = run_benchmark.BenchmarkProgressTracker(workdir=workdir, prefix="[text/p4]", log=logs.append)
+
+    # 1. Parallel subagent lifecycle: batch start, per-slot start/stop with verdict & usage, batch done.
+    tracker.handle_event(
+        {
+            "type": "tool_execution_start",
+            "toolCallId": "call-sub-1",
+            "toolName": "subagent",
+            "args": {
+                "tasks": [
+                    {
+                        "agent": "chapter-writer",
+                        "task": "# Subagent handoff — T2.1: Critical review\n\nFull details...",
+                    },
+                    {
+                        "agent": "chapter-reviewer",
+                        "task": "T3.2 — Review methodology chapter",
+                    },
+                ]
+            },
+        }
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_update",
+            "toolCallId": "call-sub-1",
+            "toolName": "subagent",
+            "partialResult": {
+                "details": {
+                    "mode": "parallel",
+                    "results": [
+                        {"agent": "chapter-writer", "status": "running", "messages": []},
+                        {"agent": "chapter-reviewer", "status": "pending", "messages": []},
+                    ],
+                }
+            },
+        }
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_update",
+            "toolCallId": "call-sub-1",
+            "toolName": "subagent",
+            "partialResult": {
+                "details": {
+                    "mode": "parallel",
+                    "results": [
+                        {
+                            "agent": "chapter-writer",
+                            "status": "completed",
+                            "usage": {"turns": 4, "contextTokens": 32_000},
+                            "messages": [
+                                {"role": "assistant", "content": [{"type": "text", "text": "STATUS: DONE"}]}
+                            ],
+                        },
+                        {"agent": "chapter-reviewer", "status": "running", "messages": []},
+                    ],
+                }
+            },
+        }
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_end",
+            "toolCallId": "call-sub-1",
+            "toolName": "subagent",
+            "isError": False,
+            "result": {
+                "details": {
+                    "mode": "parallel",
+                    "results": [
+                        {
+                            "agent": "chapter-writer",
+                            "status": "completed",
+                            "usage": {"turns": 4, "contextTokens": 32_000},
+                            "messages": [
+                                {"role": "assistant", "content": [{"type": "text", "text": "STATUS: DONE"}]}
+                            ],
+                        },
+                        {
+                            "agent": "chapter-reviewer",
+                            "status": "completed",
+                            "usage": {"turns": 2, "contextTokens": 18_500},
+                            "messages": [
+                                {
+                                    "role": "assistant",
+                                    "content": [{"type": "text", "text": "VERDICT: APPROVED\nSolid."}],
+                                }
+                            ],
+                        },
+                    ],
+                }
+            },
+        }
+    )
+
+    assert any("subagent batch start (parallel, 2 tasks)" in m for m in logs)
+    assert any("subagent start [1/2]: chapter-writer — T2.1: Critical review" in m for m in logs)
+    assert any(
+        "subagent start [2/2]: chapter-reviewer — T3.2 — Review methodology chapter" in m for m in logs
+    )
+    assert any(
+        "subagent stop [1/2]: chapter-writer — T2.1: Critical review -> completed "
+        "(STATUS: DONE, 4 turns, ctx=32k)" in m
+        for m in logs
+    )
+    assert any(
+        "subagent stop [2/2]: chapter-reviewer — T3.2 — Review methodology chapter -> completed "
+        "(VERDICT: APPROVED, 2 turns, ctx=18k)" in m
+        for m in logs
+    )
+    assert any("subagent batch done (parallel): 2/2 completed" in m for m in logs)
+
+    # 2. TASKS.md edit logs progress counts and newly completed/blocked IDs.
+    (workdir / "TASKS.md").write_text(
+        "# TASKS.md\nStatus: in-progress\n\n- [x] T1.1 Done\n- [ ] T2.1 Stuck (BLOCKED)\n",
+        encoding="utf-8",
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_start",
+            "toolCallId": "call-edit-1",
+            "toolName": "edit",
+            "args": {"path": str(workdir / "TASKS.md")},
+        }
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_end",
+            "toolCallId": "call-edit-1",
+            "toolName": "edit",
+            "isError": False,
+        }
+    )
+    assert any("file edited: TASKS.md (1/2 done, 1 blocked, +done: T1.1, +blocked: T2.1)" in m for m in logs)
+
+    # 3. Important files (chapters/, handoff/) logged; non-important files ignored.
+    (workdir / "chapters").mkdir(exist_ok=True)
+    (workdir / "chapters" / "claims.md").write_text("# Claims\n", encoding="utf-8")
+    tracker.handle_event(
+        {
+            "type": "tool_execution_start",
+            "toolCallId": "call-write-1",
+            "toolName": "write",
+            "args": {"path": "chapters/claims.md"},
+        }
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_end",
+            "toolCallId": "call-write-1",
+            "toolName": "write",
+            "isError": False,
+        }
+    )
+    assert any("file written: chapters/claims.md" in m for m in logs)
+
+    logs_before_noise = len(logs)
+    tracker.handle_event(
+        {
+            "type": "tool_execution_start",
+            "toolCallId": "call-write-2",
+            "toolName": "write",
+            "args": {"path": "scratch.txt"},
+        }
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_end",
+            "toolCallId": "call-write-2",
+            "toolName": "write",
+            "isError": False,
+        }
+    )
+    assert len(logs) == logs_before_noise
+
+    # 4. bash creating review.pdf and committing logs both milestones.
+    (workdir / "review.pdf").write_bytes(b"%PDF-1.7\n" + b"0" * 4096)
+    subprocess.run(["git", "add", "TASKS.md", "chapters/claims.md"], cwd=workdir, check=True)
+    subprocess.run(["git", "commit", "-m", "checkpoint progress"], cwd=workdir, check=True)
+    tracker.handle_event(
+        {
+            "type": "tool_execution_start",
+            "toolCallId": "call-bash-1",
+            "toolName": "bash",
+            "args": {"command": "pandoc ... -o review.pdf && git commit -m 'checkpoint progress'"},
+        }
+    )
+    tracker.handle_event(
+        {
+            "type": "tool_execution_end",
+            "toolCallId": "call-bash-1",
+            "toolName": "bash",
+            "isError": False,
+        }
+    )
+    assert any("file updated: review.pdf (" in m for m in logs)
+    assert any("commit " in m and "checkpoint progress" in m for m in logs)
+
+
+def test_tasks_md_update_cadence_and_subagent_reminder_hook(tmp_path: Path) -> None:
+    cs = config.CONFIG_SETS[0]
+    env = pi_runner.pi_env(tmp_path / "agent", cs)
+    assert env["PI_BENCH_REMIND_TASKS"] == "1"
+
+    ext_src = Path(__file__).resolve().parent / "benchmark" / "subagent_ext" / "index.ts"
+    ext_text = ext_src.read_text(encoding="utf-8")
+    assert "PI_BENCH_REMIND_TASKS" in ext_text
+    assert "withTasksReminder(" in ext_text
+
+    code_agents = prompts.agents_md_code(cs, "7.6.0", "rdflib", "pytest")
+    text_agents = prompts.agents_md_review(cs, "paper.pdf")
+    for doc in (code_agents, text_agents):
+        assert "single-writer integrity" in doc
+        assert "Immediately after EVERY `subagent` call returns" in doc
 
 
 # ---------------------------------------------------------------------------

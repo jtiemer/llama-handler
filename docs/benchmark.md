@@ -41,6 +41,10 @@ uv run python tests/benchmark/run_benchmark.py
 uv run python tests/benchmark/run_benchmark.py --test code --repo https://github.com/RDFLib/rdflib.git --repo-ref 7.6.0
 uv run python tests/benchmark/run_benchmark.py --test text --paper /path/to/paper.pdf --min-context 150000
 
+# Resume an interrupted run (specific directory or newest under --workspace-root)
+uv run python tests/benchmark/run_benchmark.py --resume /tmp/lh-bench/20261213T214231Z
+uv run python tests/benchmark/run_benchmark.py --resume latest
+
 # Offline plumbing smoke run using the Python RPC stub
 uv run python tests/benchmark/run_benchmark.py --stub-pi --skip-venv --skip-metrics --shallow 1 --max-turns 5 --clean
 
@@ -68,6 +72,7 @@ Fast offline unit tests in [`tests/test_benchmark.py`](../tests/test_benchmark.p
 | `--pi-bin PATH` | `PI_BIN` | `pi` | `pi` executable path |
 | `--base-url URL` | `BENCH_BASE_URL` | `http://127.0.0.1:8080` | Engine API base URL |
 | `--model ID` | `BENCH_MODEL` | *(auto via `/v1/models`)* | Served model ID override |
+| `--thinking LEVEL` | `BENCH_THINKING` | `high` | pi thinking/reasoning level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); the engine's chat template must accept the level |
 | `--repo URL` | — | `https://github.com/RDFLib/rdflib.git` | Git URL or local path for `code` test |
 | `--repo-ref REF` | `BENCH_REPO_REF` | `7.6.0` | Branch or tag checked out for `code` test |
 | `--test-cmd CMD` | `BENCH_TEST_CMD` | `.venv/bin/python -m pytest` | Suite command for `code` test (relative `.venv/...` auto-resolved to absolute path for subagent worktrees) |
@@ -87,6 +92,8 @@ Fast offline unit tests in [`tests/test_benchmark.py`](../tests/test_benchmark.p
 | `--metrics-selftest` | — | off | Collect a bounded last-hour metrics window and exit |
 | `--pdf-selftest` | — | off | Run minimal KOMA-Script PDF build and exit |
 | `--clean` | — | off | Delete `/tmp` run workspace after copying `run-summary.json` |
+| `--resume PATH\|latest` | `BENCH_RESUME` | *(off)* | Resume an interrupted run directory (or `latest` under `--workspace-root`): skips completed tests, preserves workspaces/worktrees, repairs and continues the `pi` session |
+| `--resume-fresh-session` | — | off | With `--resume`, preserve existing workspace/git state but start a fresh `pi` session |
 | `--quiet` | — | off | Suppress per-event progress output |
 
 Additional env vars:
@@ -107,7 +114,7 @@ Additional env vars:
 | [`artifacts.py`](../tests/benchmark/artifacts.py) | Deliverable export (`benchmark/<TIMESTAMP>-{text,coding}/`, `<TIMESTAMP>-handoff-<X>-to-<Y>.md`) and fresh-context referee runner |
 | [`review_pipeline.py`](../tests/benchmark/review_pipeline.py) | `preflight()`, KOMA-Script `PREAMBLE_TEX`, pinned `PANDOC_ARGS`, `build_pdf()`, `selftest()` |
 | [`run_benchmark.py`](../tests/benchmark/run_benchmark.py) | CLI, workspace setup, `probe_workspace()`, turn-phase state machine, incremental `run-summary.json` |
-| [`subagent_ext/`](../tests/benchmark/subagent_ext/ATTRIBUTION.md) | Vendored pi `subagent` extension (MIT, `earendil-works/pi@d28b92a1e4c1`) patched to read `PI_BENCH_MAX_CONCURRENCY` / `PI_BENCH_MAX_TASKS` |
+| [`subagent_ext/`](../tests/benchmark/subagent_ext/ATTRIBUTION.md) | Vendored pi `subagent` extension (MIT, `earendil-works/pi@d28b92a1e4c1`) patched for `PI_BENCH_MAX_CONCURRENCY` / `PI_BENCH_MAX_TASKS` and post-call `PI_BENCH_REMIND_TASKS` reminders |
 
 ### Pi RPC & Isolated Agent Directory
 
@@ -120,7 +127,7 @@ pi --agent-dir <root>/agent-dir --session-dir <root>/sessions \
 ```
 
 - **Isolated agent dir**: `setup_agent_dir()` writes `models.json` (`openai-completions`, zero cost, `supportsUsageInStreaming: true`, `maxTokens` capped to `contextWindow`), `settings.json` (`defaultTools`), `agents/*.md`, and `extensions/subagent/`.
-- **Child inheritance & parallelism**: `PI_CODING_AGENT_DIR`, `PI_BENCH_MAX_CONCURRENCY`, and `PI_BENCH_MAX_TASKS` are passed in the process environment so spawned subagents (`pi --mode json -p --no-session`) inherit the exact same models/agents and concurrency limits without modifying user config.
+- **Child inheritance & parallelism**: `PI_CODING_AGENT_DIR`, `PI_BENCH_MAX_CONCURRENCY`, `PI_BENCH_MAX_TASKS`, and `PI_BENCH_REMIND_TASKS=1` are passed in the process environment so spawned subagents inherit exact models/agents/concurrency limits and every completed `subagent` tool result reminds the orchestrator to update `TASKS.md` immediately (keeping `TASKS.md` single-writer and conflict-free).
 - **Context growth**: `set_auto_compaction(false)` is requested (best-effort) so session context can grow naturally toward and past `--min-context` (150k default). Context size is polled via `get_session_stats` (`contextUsage.tokens`) after each turn and recorded in `run-summary.json` (`max_context_tokens`, `context_target_met`). Context is never artificially padded.
 - **RPC framing**: `PiRpcClient` reads JSONL stdout via buffered line iteration, records every line to `transcript.jsonl`, matches responses by `id` while preserving interleaved/early `agent_settled` and error events, and sends `abort` before shutdown if a turn fails to settle.
 
@@ -143,7 +150,7 @@ A test stops when `BENCHMARK_SUMMARY.md` exists **and** `tasks_open_unblocked ==
 /tmp/lh-bench/<YYYYMMDDTHHMMSSZ>/
 ├── agent-dir/                 # deterministic models.json, settings.json, agents/, extensions/subagent/
 ├── sessions/                  # pi session store
-├── harness.log                # timestamped orchestrator log
+├── harness.log                # timestamped orchestrator + subagent/TASKS.md/commit milestone log
 ├── run-summary.json           # updated incrementally after each completed test
 └── <config-set>/
     ├── code/
@@ -161,6 +168,12 @@ A test stops when `BENCHMARK_SUMMARY.md` exists **and** `tasks_open_unblocked ==
 - **Workspace setup**: Local git identity and `commit.gpgsign=false` / `tag.gpgsign=false` are configured; scaffolding is committed on `bench/base`, then `bench/integration` is checked out so `bench/base..HEAD` accurately counts agent commits.
 - **Python test deps**: For `code` repos with `pyproject.toml`/`setup.py`, the harness creates `.venv` (excluded via `.git/info/exclude`) and installs `-e .` plus `pytest>=7.1.3,<9`, `pytest-cov>=4,<6`, and `coverage[toml]>=7` explicitly (needed because `rdflib 7.6.0` declares test deps in a Poetry group that `uv` ignores for extras). Non-Python repos skip `.venv` with a warning.
 - **Cleanup policy**: Workspaces are kept by default for post-mortem inspection. `--clean` deletes the run directory after copying `run-summary-<stamp>.json` into `<metrics-dir>/benchmark/`.
+- **Resuming interrupted runs (`--resume`)**: Passing `--resume <run-dir>` or `--resume latest` (or `BENCH_RESUME`) reuses the existing run directory and `stamp`:
+  - Tests already marked `ok` or `ok-with-warnings` in `run-summary.json` are skipped.
+  - Existing git workspaces, worktrees, branches, `TASKS.md`, `handoff/`, and `chapters/` are preserved without re-cloning or resetting.
+  - For an interrupted test, the harness locates its `pi` session under `<root>/sessions/`, strips any truncated trailing JSON line, appends synthetic interrupted `toolResult` entries for any unanswered trailing `toolCall`s (so OpenAI-compatible engines accept the resumed history cleanly), and restarts `pi` with `--session <file>` (or starts a fresh session if `--resume-fresh-session` is set).
+  - If the resumed workspace is already complete (`BENCHMARK_SUMMARY.md` present and 0 open unblocked tasks), agent turns are skipped and the harness jumps straight to windowed metrics, artifact export, and referee assessment.
+  - Original `start_utc` is recovered from `run-summary.json`, the `pi` session header, or `harness.log` so windowed Parquet metrics span the full test.
 
 ### Deliverable Export & Fresh-Context Referee Assessment
 
@@ -190,13 +203,18 @@ Root-level `/benchmark/` is listed in `.gitignore` so runs invoked from the repo
   ```
 - Placing benchmark files under `<metrics-dir>/benchmark/` keeps them completely separate from `llama-handler metrics` incremental scans (which glob `<metrics-dir>/*.parquet` non-recursively; see [metrics.md](metrics.md)).
 - Missing `pyarrow` or a missing/broken `models-config.yaml` degrades to a warning instead of aborting the run.
-- **Advisory post-checks** (`tasks_*`, `worktrees`, `commits`, `branches`, `handoffs`, `chapters`, `pdf_ok`, `summary_ok`, `transcript_lines`, `stderr_bytes`) are recorded in `run-summary.json` and never fail the harness; only setup failures, `pi` process errors, or unsettled turns mark a test `failed`.
+- **Advisory post-checks** (`tasks_*`, `worktrees`, `commits`, `branches`, `handoffs`, `chapters`, `pdf_ok`, `summary_ok`, `transcript_lines`, `stderr_bytes`) are recorded in `run-summary.json` and never fail the harness; setup failures, `pi` process errors, unsettled turns, or turns that end with an engine error (e.g. the engine rejecting `reasoning_effort`) mark a test `failed` and stop the turn loop immediately.
 
-## Known Limitations & Live-Run Verification Notes
+## Live Monitoring & Operational Notes
 
-- **First live `pi` run**: Harness plumbing is verified against `stub_pi.py`, live Radiance metrics, and the real KOMA-Script PDF pipeline. On the first live run with `pi` installed, confirm:
-  1. The vendored extension auto-loads from `<agent-dir>/extensions/subagent/`.
-  2. Spawned subagent children inherit `<agent-dir>` via `PI_CODING_AGENT_DIR`.
-  3. Tool calling and `reasoning: true` in `models.json` behave cleanly with the active local engine (adjust `setup_agent_dir()` in `pi_runner.py` if an engine needs a different reasoning/compat setting).
-- **150k context target**: Achieving ≥150k context tokens depends on model behavior (task depth and subagent report volume); the harness monitors and reports `max_context_tokens` / `context_target_met` without artificial prompt padding.
-- **Records without timestamps**: Engine log records lacking both `stopped_at_utc` and `started_at_utc` cannot be placed in a wall-clock window and are excluded from windowed Parquet files.
+**Track a running benchmark** (`RUN=/tmp/lh-bench/<STAMP>`):
+- Orchestrator & milestone progress (subagent role/task start & stop with verdicts/usage, `TASKS.md` progress diffs, key file updates, git commits): `tail -f "$RUN/harness.log"` (also printed to stdout unless `--quiet`)
+- Raw RPC / tool stream: `tail -f "$RUN/p4/<test>/transcript.jsonl" | jq -c 'select(.type == "tool_execution_start" or .type == "tool_execution_end" or .type == "turn_end" or .type == "agent_settled") | {type, toolName, isError}'`
+- Task & git state: `watch -n 5 cat "$RUN/p4/code/repo/TASKS.md"` (or `text/workspace/TASKS.md`), `git -C ... worktree list`, `git -C ... log --oneline bench/base..HEAD`
+- Active subagent processes: `pgrep -af pi`
+
+**Known limits:**
+- **Thinking-level compatibility**: `pi` defaults to `medium`, which some engine chat templates reject (Radiance's Qwen4 template accepts `none`, `minimal`, `low`, `high`, `xhigh` and returns HTTP 400 on `medium`). The harness passes `--thinking` explicitly (default `high`, override via `--thinking` / `BENCH_THINKING`) and fails fast if a turn ends with an engine error.
+- **Transcript size**: `transcript.jsonl` records every streaming RPC event (including subagent `tool_execution_update` payloads) and can grow to several hundred MB on hour-long runs.
+- **150k context target**: Monitored via `get_session_stats` (`max_context_tokens`, `context_target_met`) without artificial prompt padding.
+- **Timestamp-less log rows**: Engine log records lacking both `stopped_at_utc` and `started_at_utc` cannot be placed in a wall-clock window and are excluded from windowed Parquet files.

@@ -14,13 +14,17 @@ import contextlib
 import json
 import os
 import queue
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -209,6 +213,7 @@ def pi_env(agent_dir: Path, config_set: ConfigSet) -> dict[str, str]:
     env["PI_CODING_AGENT_DIR"] = str(agent_dir)
     env["PI_BENCH_MAX_CONCURRENCY"] = str(config_set.parallelism)
     env["PI_BENCH_MAX_TASKS"] = str(config_set.max_tasks)
+    env["PI_BENCH_REMIND_TASKS"] = "1"
     return env
 
 
@@ -221,6 +226,7 @@ def build_pi_cmd(
     model_id: str,
     stub_pi_path: Path | None = None,
     tools: list[str] | None = None,
+    session_file: Path | None = None,
 ) -> list[str]:
     if stub_pi_path is not None:
         return [sys.executable, str(stub_pi_path)]
@@ -238,13 +244,209 @@ def build_pi_cmd(
         "bench",
         "--model",
         model_id,
+        "--thinking",
+        opts.thinking,
         "-a",
         "--no-mcp",
         "--offline",
     ]
+    if session_file is not None:
+        cmd.extend(["--session", str(session_file)])
     if tools:
         cmd.extend(["--tools", ",".join(tools)])
     return cmd
+
+
+# ---------------------------------------------------------------------------
+# Session discovery & dangling-tool-call repair (for `--resume`)
+# ---------------------------------------------------------------------------
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def find_session_for_run(session_dir: Path, *, run_name: str, workdir: Path) -> Path | None:
+    """Locate the newest pi session JSONL in `session_dir` matching `run_name` or `workdir`."""
+    if not session_dir.is_dir():
+        return None
+    try:
+        target_cwd = str(workdir.resolve())
+    except OSError:
+        target_cwd = str(workdir)
+
+    candidates = sorted(
+        (p for p in session_dir.glob("*.jsonl") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    cwd_fallback: Path | None = None
+    for path in candidates:
+        matched_cwd = False
+        try:
+            with path.open(encoding="utf-8", errors="replace") as fh:
+                for idx, raw_line in enumerate(fh):
+                    if idx >= 12:
+                        break
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    etype = obj.get("type")
+                    if etype == "session_info" and obj.get("name") == run_name:
+                        return path
+                    if etype == "session" and isinstance(obj.get("cwd"), str):
+                        try:
+                            sess_cwd = str(Path(obj["cwd"]).resolve())
+                        except OSError:
+                            sess_cwd = obj["cwd"]
+                        if sess_cwd == target_cwd:
+                            matched_cwd = True
+        except OSError:
+            continue
+        if matched_cwd and cwd_fallback is None:
+            cwd_fallback = path
+    return cwd_fallback
+
+
+def repair_session_file(session_path: Path) -> dict[str, Any]:
+    """Ensure a pi v3 session JSONL is clean and has no unanswered trailing tool calls.
+
+    If a previous run was killed mid-tool-call, the session ends with an assistant
+    `toolCall` without a matching `toolResult`, which OpenAI-compatible engines
+    reject with HTTP 400 when a new user prompt is sent. This strips any partial
+    trailing line and appends synthetic error `toolResult` entries chained onto
+    the leaf entry id so `--session` resumes cleanly.
+    """
+    raw_lines = session_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    entries: list[tuple[str, dict[str, Any]]] = []
+    truncated_lines = 0
+    for idx, raw in enumerate(raw_lines):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            # Drop corrupt/partial trailing lines left by an abrupt kill.
+            if idx == len(raw_lines) - 1:
+                truncated_lines += 1
+                continue
+            raise
+        if isinstance(obj, dict):
+            entries.append((stripped, obj))
+
+    start_utc: datetime | None = None
+    for _, obj in entries[:3]:
+        if obj.get("type") == "session":
+            start_utc = _parse_iso_utc(obj.get("timestamp"))
+            if start_utc is not None:
+                break
+
+    # Walk backward from the end over toolResult entries until the preceding
+    # assistant message (stopping if a user message is encountered first).
+    answered_ids: set[str] = set()
+    dangling_calls: list[tuple[str, str]] = []
+    for _, obj in reversed(entries):
+        if obj.get("type") != "message":
+            continue
+        msg = obj.get("message")
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "toolResult":
+            tcid = msg.get("toolCallId")
+            if isinstance(tcid, str) and tcid:
+                answered_ids.add(tcid)
+            continue
+        if role == "assistant":
+            content = msg.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict) or block.get("type") != "toolCall":
+                        continue
+                    tcid = block.get("id")
+                    tname = str(block.get("name") or "tool")
+                    if isinstance(tcid, str) and tcid and tcid not in answered_ids:
+                        dangling_calls.append((tcid, tname))
+            break
+        break
+
+    repaired_ids: list[str] = []
+    new_lines: list[str] = []
+    if dangling_calls:
+        used_ids = {str(obj["id"]) for _, obj in entries if isinstance(obj.get("id"), str)}
+        parent_id: str | None = None
+        for _, obj in reversed(entries):
+            if isinstance(obj.get("id"), str):
+                parent_id = obj["id"]
+                break
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        now_ms = int(now_dt.timestamp() * 1000)
+        for tcid, tname in dangling_calls:
+            entry_id = secrets.token_hex(4)
+            while entry_id in used_ids:
+                entry_id = secrets.token_hex(4)
+            used_ids.add(entry_id)
+            synthetic = {
+                "type": "message",
+                "id": entry_id,
+                "parentId": parent_id,
+                "timestamp": now_iso,
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": tcid,
+                    "toolName": tname,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Interrupted: the previous benchmark process terminated while this tool "
+                                "call was executing. Inspect git status/log, worktrees, and TASKS.md to "
+                                "verify what already completed, then continue."
+                            ),
+                        }
+                    ],
+                    "isError": True,
+                    "durationMs": 0,
+                    "timestamp": now_ms,
+                },
+            }
+            new_lines.append(json.dumps(synthetic, separators=(",", ":")))
+            parent_id = entry_id
+            repaired_ids.append(tcid)
+
+    if truncated_lines or new_lines:
+        out_lines = [line for line, _ in entries] + new_lines
+        fd, tmp_name = tempfile.mkstemp(prefix=".repair-", suffix=".jsonl", dir=str(session_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(out_lines) + "\n")
+            os.replace(tmp_name, session_path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+
+    return {
+        "start_utc": start_utc,
+        "truncated_lines": truncated_lines,
+        "repaired_tool_calls": repaired_ids,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +479,7 @@ class PiRpcClient:
         stderr_log: Path,
         turn_timeout_s: float,
         verbose: bool = True,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._cmd = cmd
         self._cwd = cwd
@@ -285,6 +488,7 @@ class PiRpcClient:
         self._stderr_log = stderr_log
         self._turn_timeout_s = turn_timeout_s
         self._verbose = verbose
+        self._on_event = on_event
         self._proc: subprocess.Popen[bytes] | None = None
         self._events: queue.Queue[Any] = queue.Queue()
         self._reader: threading.Thread | None = None
@@ -296,7 +500,7 @@ class PiRpcClient:
 
     def start(self) -> None:
         self._transcript.parent.mkdir(parents=True, exist_ok=True)
-        self._stderr_fh = self._stderr_log.open("wb")
+        self._stderr_fh = self._stderr_log.open("ab")
         self._proc = subprocess.Popen(  # noqa: S603
             self._cmd,
             stdin=subprocess.PIPE,
@@ -361,7 +565,14 @@ class PiRpcClient:
         self._proc.stdin.write((json.dumps(obj) + "\n").encode("utf-8"))
         self._proc.stdin.flush()
 
+    def _notify_observer(self, obj: dict[str, Any]) -> None:
+        if self._on_event is None:
+            return
+        with contextlib.suppress(Exception):
+            self._on_event(obj)
+
     def _log_event(self, obj: dict[str, Any]) -> None:
+        self._notify_observer(obj)
         if not self._verbose:
             return
         etype = str(obj.get("type", "?"))
@@ -431,6 +642,13 @@ class PiRpcClient:
             result.aborted = bool(obj.get("aborted"))
         elif etype == "auto_retry_end" and obj.get("success") is False:
             result.errors.append("auto-retry gave up (model API failure)")
+        elif etype == "turn_end":
+            # pi settles error turns normally (stopReason=error); surface them so the
+            # orchestrator can fail fast instead of looping on empty turns.
+            msg = obj.get("message") or {}
+            if msg.get("stopReason") == "error":
+                detail = str(msg.get("errorMessage") or "turn ended with an error").strip()
+                result.errors.append(f"turn ended with engine error: {detail}")
         elif etype == "extension_error":
             result.errors.append(f"extension error: {obj.get('error') or obj.get('message') or obj}")
 

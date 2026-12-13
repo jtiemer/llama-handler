@@ -33,8 +33,20 @@ Status: in-progress            <- flips to `done` when everything is merged/clos
 
 Rules: every task id starts with `T`; `- [ ]`/`- [x]` checkboxes; task lines
 contain the `T<phase>.<n>` id; sub-steps are indented; `area:` lists the file
-paths the task owns (disjoint across parallel tasks); a task is only `[x]`
-when its acceptance criteria are verified AND its work is merged.
+paths the task owns (disjoint across parallel tasks); flip an indented sub-step
+to `[x]` as soon as that sub-step finishes, and flip the parent task to `[x]`
+as soon as its acceptance criteria are verified AND its work is merged.
+
+**Update cadence (mandatory, single-writer integrity):** ONLY the orchestrator
+edits `TASKS.md` (never subagents in worktrees, so merges never conflict). You
+MUST update `TASKS.md` immediately after EVERY completed task or subtask:
+- Before dispatching a subagent or batch: record dispatched status in `notes:`.
+- Immediately after EVERY `subagent` call returns (before any merge or next
+  dispatch): check off completed sub-steps and record commit/verdict in `notes:`.
+- Immediately after EVERY merge into `bench/integration` or orchestrator
+  subtask (baseline tests, review verdict, style pass, PDF build): flip the
+  corresponding checkbox (`[x]`) and record evidence/commit hash right away.
+Never batch multiple completed tasks/subtasks before updating `TASKS.md`.
 """
 
 # ---------------------------------------------------------------------------
@@ -70,8 +82,9 @@ and proceed.
 4. **Fix tests.** A failing suite blocks merges. Fix code or fix genuinely
    obsolete tests (documented in the commit message and in
    `BENCHMARK_SUMMARY.md`); never delete/skip/xfail tests to force green.
-5. **TASKS.md is the single source of truth.** Create it first (format below),
-   keep it handoff-ready and current at every moment.
+5. **TASKS.md is the single source of truth.** Create it first (format below)
+   and update it immediately after EVERY completed task, subtask, subagent
+   return, review verdict, or merge (never defer updates across multiple steps).
 
 {TASKS_FORMAT_SPEC}
 ## Environment
@@ -108,7 +121,8 @@ You orchestrate; subagents do the work. Use the `subagent` tool.
   attempts, then mark the task `(BLOCKED)` in TASKS.md with reasons and move
   on to unblock the rest.
 - **You merge.** Only the orchestrator merges into `bench/integration`, runs
-  the suite after each merge, and updates TASKS.md.
+  the suite after each merge, and immediately updates `TASKS.md` (parent `[x]`,
+  sub-steps, merge commit hash) before moving to the next merge or dispatch.
 
 ## DO
 
@@ -160,7 +174,9 @@ ask questions.
 2. **Commit regularly** — one logical commit per completed unit of work.
 3. **Assemble only reviewed material.** Chapters enter `main.md` only after a
    chapter review approved them; the final PDF is built from `main.md`.
-4. **TASKS.md is the single source of truth**, handoff-ready at every moment.
+4. **TASKS.md is the single source of truth.** Update it immediately after
+   EVERY completed task, subtask, subagent return, review verdict, chapter
+   merge, style pass, or PDF build (never defer updates across multiple steps).
 
 {TASKS_FORMAT_SPEC}
 ## Paper-review workflow
@@ -484,8 +500,9 @@ Mission (senior-developer repository improvement, {repo_name} {repo_ref}):
    BENCHMARK_SUMMARY.md (what was done, per-TODO outcomes, review findings,
    test results, what you would do differently) and set TASKS.md Status: done.
 
-Do not ask questions. Decide, document, proceed. Track everything in TASKS.md
-as you go — it must stay handoff-ready at every moment.
+Do not ask questions. Decide, document, proceed. Update TASKS.md immediately
+after every completed task, subtask, subagent return, review verdict, or merge —
+never defer TASKS.md updates across multiple steps.
 """
 
 
@@ -502,9 +519,10 @@ Drive the remaining TASKS.md items to done: dispatch subagents (max
 concurrency per AGENTS.md) with handoff docs + fresh /tmp worktrees, run the
 adversarial reviews, run the rework loops, and merge approved work into
 `bench/integration` with the suite green after each merge. Update TASKS.md
-after every state change. If everything is genuinely done or blocked with
-documented reasons, say so explicitly and finish with the verification +
-BENCHMARK_SUMMARY.md steps instead of inventing new work.
+immediately after EVERY completed task, subtask, subagent return, review
+verdict, or merge (never batch updates). If everything is genuinely done or
+blocked with documented reasons, say so explicitly and finish with the
+verification + BENCHMARK_SUMMARY.md steps instead of inventing new work.
 """
 
 
@@ -566,8 +584,9 @@ paper.pdf):
    style-pass changes, PDF verification evidence, what you would do
    differently) and set TASKS.md Status: done.
 
-Do not ask questions. Decide, document, proceed. Keep TASKS.md handoff-ready
-at every moment.
+Do not ask questions. Decide, document, proceed. Update TASKS.md immediately
+after every completed task, subtask, subagent return, review verdict, merge,
+style pass, or PDF build — never defer TASKS.md updates across multiple steps.
 """
 
 
@@ -582,8 +601,9 @@ chapters present: {state.get("chapters", 0)}, PDF built:
 
 Drive the remaining work: chapter writing/review/rework loops, then merge +
 style/consistency passes, then main.md assembly and the pinned PDF build with
-verification. Update TASKS.md after every state change. If everything is
-genuinely done, say so explicitly and finish with the verification +
+verification. Update TASKS.md immediately after EVERY completed task, subtask,
+subagent return, review verdict, or merge (never batch updates). If everything
+is genuinely done, say so explicitly and finish with the verification +
 BENCHMARK_SUMMARY.md step instead of inventing new work.
 """
 
@@ -623,6 +643,81 @@ TASKS.md is missing or unparsable. Create it now as your next action, using the
 format spec in AGENTS.md, with concrete TODOs and acceptance criteria — the
 harness steers the run on that file. Then continue with the mission from the
 initial prompt. Do not skip TASKS.md.
+"""
+
+
+def resume_prompt_code(state: dict, test_cmd: str, *, session_resumed: bool) -> str:
+    ctx_note = (
+        "Your previous pi session has been restored; any tool call that was in flight "
+        "when the process stopped was marked interrupted."
+        if session_resumed
+        else "This is a fresh pi session resuming an existing benchmark workspace; "
+        "read AGENTS.md and TASKS.md first to reconstruct full context."
+    )
+    tail = (
+        f"All tracked tasks appear done or blocked — run the full verification pass (`{test_cmd}`) "
+        "on `bench/integration`, ensure no work is stranded in worktrees, update TASKS.md, and write "
+        "BENCHMARK_SUMMARY.md."
+        if state["tasks_total"] > 0 and state["tasks_open_unblocked"] == 0
+        else "Resume driving the remaining open TODOs through worker/reviewer/rework loops, merge "
+        "approved work into `bench/integration` keeping the suite green, and finish with "
+        "BENCHMARK_SUMMARY.md and TASKS.md Status: done."
+    )
+    return f"""\
+RESUMED BENCHMARK RUN — the previous benchmark process was interrupted before
+finishing. {ctx_note} All rules in AGENTS.md still apply.
+
+Observed workspace state right now: TASKS.md has {state["tasks_open"]} open
+TODO(s) of {state["tasks_total"]} ({state["tasks_done"]} done,
+{state.get("blocked", 0)} blocked), {state.get("worktrees", 0)} worktree(s)
+exist, {state.get("commits", 0)} commit(s) on `bench/integration` beyond
+`bench/base`, BENCHMARK_SUMMARY.md present: {"yes" if state.get("summary_ok") else "no"}.
+
+First, inspect `git status`, `git log --all --oneline -n 20`, `git worktree list`,
+and `TASKS.md` (plus any worktrees that were mid-flight) so you know exactly what
+already landed before the interruption. Do NOT redo already-committed work; only
+re-run or finish incomplete work. Commit any clean, valid uncommitted updates.
+
+Then continue: {tail}
+"""
+
+
+def resume_prompt_text(state: dict, *, session_resumed: bool) -> str:
+    ctx_note = (
+        "Your previous pi session has been restored; any tool call that was in flight "
+        "when the process stopped was marked interrupted."
+        if session_resumed
+        else "This is a fresh pi session resuming an existing benchmark workspace; "
+        "read AGENTS.md and TASKS.md first to reconstruct full context."
+    )
+    tail = (
+        "All tracked tasks appear done or blocked — verify merged chapters, ensure style/flow "
+        "passes and `review.pdf` (pinned pipeline) are complete and verified, update TASKS.md, "
+        "and write BENCHMARK_SUMMARY.md."
+        if state["tasks_total"] > 0 and state["tasks_open_unblocked"] == 0
+        else "Resume driving the remaining open TODOs (chapter writing/review/rework loops, "
+        "merging approved chapters into `bench/integration`, parallel style-editor passes + "
+        "serial flow pass, `main.md` assembly, pinned `review.pdf` build + verification, and "
+        "BENCHMARK_SUMMARY.md with TASKS.md Status: done)."
+    )
+    return f"""\
+RESUMED BENCHMARK RUN — the previous benchmark process was interrupted before
+finishing. {ctx_note} All rules in AGENTS.md still apply.
+
+Observed workspace state right now: TASKS.md has {state["tasks_open"]} open
+TODO(s) of {state["tasks_total"]} ({state["tasks_done"]} done,
+{state.get("blocked", 0)} blocked), {state.get("worktrees", 0)} worktree(s)
+exist, {state.get("commits", 0)} commit(s) on `bench/integration` beyond
+`bench/base`, chapters present: {state.get("chapters", 0)}, PDF built:
+{"yes" if state.get("pdf_ok") else "no"}, BENCHMARK_SUMMARY.md present:
+{"yes" if state.get("summary_ok") else "no"}.
+
+First, inspect `git status`, `git log --all --oneline -n 20`, `git worktree list`,
+and `TASKS.md` (plus any worktrees that were mid-flight) so you know exactly what
+already landed before the interruption. Do NOT redo already-committed chapter
+drafts or reviews; only re-run or finish incomplete work.
+
+Then continue: {tail}
 """
 
 

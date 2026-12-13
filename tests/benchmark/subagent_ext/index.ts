@@ -45,6 +45,12 @@ function benchEnvInt(name: string, fallback: number): number {
 }
 const MAX_PARALLEL_TASKS = benchEnvInt("PI_BENCH_MAX_TASKS", 8);
 const MAX_CONCURRENCY = benchEnvInt("PI_BENCH_MAX_CONCURRENCY", 4);
+const REMIND_TASKS_UPDATE = process.env.PI_BENCH_REMIND_TASKS === "1";
+const TASKS_REMINDER_SUFFIX =
+	"\n\n[Harness reminder: Update TASKS.md now — check off completed tasks/sub-steps and record verdicts, commits, and notes before your next dispatch or merge.]";
+function withTasksReminder(text: string): string {
+	return REMIND_TASKS_UPDATE ? `${text}${TASKS_REMINDER_SUFFIX}` : text;
+}
 const COLLAPSED_ITEM_COUNT = 10;
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
 const TRUNCATION_NOTICE_RESERVE = 256;
@@ -754,7 +760,9 @@ export default function (pi: ExtensionAPI) {
 							content: [
 								{
 									type: "text",
-									text: truncateModelOutput(`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}`),
+									text: withTasksReminder(
+										truncateModelOutput(`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}`),
+									),
 								},
 							],
 							details: makeDetails("chain")(results),
@@ -766,7 +774,9 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: truncateModelOutput(getFinalOutput(results[results.length - 1].messages) || "(no output)"),
+							text: withTasksReminder(
+								truncateModelOutput(getFinalOutput(results[results.length - 1].messages) || "(no output)"),
+							),
 						},
 					],
 					details: makeDetails("chain")(results),
@@ -854,7 +864,9 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
+							text: withTasksReminder(
+								`Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
+							),
 						},
 					],
 					details: makeDetails("parallel")(results),
@@ -879,7 +891,9 @@ export default function (pi: ExtensionAPI) {
 						content: [
 							{
 								type: "text",
-								text: truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`),
+								text: withTasksReminder(
+									truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`),
+								),
 							},
 						],
 						details: makeDetails("single")([result]),
@@ -889,7 +903,7 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)"),
+							text: withTasksReminder(truncateModelOutput(getFinalOutput(result.messages) || "(no output)")),
 						},
 					],
 					details: makeDetails("single")([result]),

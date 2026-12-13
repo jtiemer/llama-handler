@@ -58,6 +58,12 @@ _FENCED_BLOCK_RE = re.compile(r"(?ms)^[ \t]*(```|~~~)[^\n]*\n.*?^[ \t]*\1[ \t]*$
 _UNCLOSED_FENCE_RE = re.compile(r"(?ms)^[ \t]*(?:```|~~~)[^\n]*\n.*\Z")
 TASKS_RE = re.compile(r"^\s*-\s*\[( |x|X)\]\s+[*`]*(T\d[^\s*`:]*)", re.MULTILINE)
 STATUS_DONE_RE = re.compile(r"^Status:\s*done\s*$", re.MULTILINE)
+_STAMP_DIR_RE = re.compile(r"^\d{8}T\d{6}Z$")
+_VERDICT_RE = re.compile(r"\bVERDICT:\s*(APPROVED|REWORK)\b", re.IGNORECASE)
+_STATUS_REPORT_RE = re.compile(r"\bSTATUS:\s*(DONE|BLOCKED)\b", re.IGNORECASE)
+_IMPORTANT_FILES = frozenset({"TASKS.md", "BENCHMARK_SUMMARY.md", "main.md", "review.pdf", "AGENTS.md"})
+_IMPORTANT_DIRS = ("handoff/", "chapters/", "pipeline/")
+_WATCHED_MTIME_FILES = ("TASKS.md", "BENCHMARK_SUMMARY.md", "main.md", "review.pdf")
 
 
 def _strip_fenced_blocks(text: str) -> str:
@@ -67,6 +73,434 @@ def _strip_fenced_blocks(text: str) -> str:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def resolve_resume_dir(resume_arg: str, workspace_root: Path) -> Path:
+    """Resolve `--resume <path|latest>` to an existing benchmark run directory."""
+    raw = resume_arg.strip()
+    if raw.lower() == "latest":
+        base = workspace_root.expanduser()
+        if not base.is_dir():
+            die(f"resume failed: workspace root does not exist: {base}")
+        candidates = sorted(
+            (p for p in base.iterdir() if p.is_dir() and _STAMP_DIR_RE.match(p.name)),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+        if not candidates:
+            die(f"resume failed: no benchmark run directories found under {base}")
+        return candidates[0].resolve()
+
+    path = Path(raw).expanduser().resolve()
+    if not path.is_dir():
+        die(f"resume directory not found: {path}")
+    markers = (
+        path / "harness.log",
+        path / "run-summary.json",
+        path / "agent-dir",
+        path / "sessions",
+    )
+    if not any(m.exists() for m in markers):
+        die(f"not a benchmark run directory (missing harness.log/run-summary.json/agent-dir): {path}")
+    return path
+
+
+def _parse_tasks_snapshot(tasks_md: Path) -> dict[str, Any] | None:
+    """Parse TASKS.md into ordered task ID lists for progress diff logging."""
+    if not tasks_md.is_file():
+        return None
+    try:
+        text = _strip_fenced_blocks(tasks_md.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    done: list[str] = []
+    open_ids: list[str] = []
+    blocked: list[str] = []
+    for m in TASKS_RE.finditer(text):
+        mark, tid = m.group(1), m.group(2)
+        if mark.lower() == "x":
+            done.append(tid)
+        else:
+            open_ids.append(tid)
+            line_start = text.rfind("\n", 0, m.start()) + 1
+            line_end = text.find("\n", m.end())
+            line = text[line_start : line_end if line_end != -1 else len(text)]
+            if "(BLOCKED)" in line.upper():
+                blocked.append(tid)
+    return {
+        "done": done,
+        "open": open_ids,
+        "blocked": blocked,
+        "total": len(done) + len(open_ids),
+        "status_done": bool(STATUS_DONE_RE.search(text)),
+    }
+
+
+def _summarize_task_title(task: str, max_len: int = 80) -> str:
+    """Extract a concise single-line task title from a subagent task/handoff prompt."""
+    first = ""
+    for raw_line in task.splitlines():
+        line = raw_line.strip()
+        if line:
+            first = line
+            break
+    if not first:
+        return "(untitled task)"
+    first = re.sub(r"^#+\s*", "", first)
+    first = re.sub(r"^[-*]\s*", "", first)
+    first = re.sub(r"^Subagent\s+handoff\s*[—–-]\s*", "", first, flags=re.IGNORECASE)
+    first = first.replace("`", "").replace("**", "")
+    first = " ".join(first.split())
+    if len(first) > max_len:
+        return first[: max_len - 3].rstrip() + "..."
+    return first or "(untitled task)"
+
+
+def _extract_subagent_verdict(item: dict[str, Any]) -> str | None:
+    """Extract a concise VERDICT/STATUS marker from a finished subagent result."""
+    messages = item.get("messages")
+    if not isinstance(messages, list):
+        return None
+    text_chunks: list[str] = []
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            text_chunks.append(content)
+            break
+        if isinstance(content, list):
+            parts = [
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text" and part.get("text")
+            ]
+            if parts:
+                text_chunks.append("\n".join(parts))
+                break
+    if not text_chunks:
+        return None
+    text = text_chunks[0]
+    m_v = _VERDICT_RE.search(text)
+    if m_v:
+        return f"VERDICT: {m_v.group(1).upper()}"
+    m_s = _STATUS_REPORT_RE.search(text)
+    if m_s:
+        return f"STATUS: {m_s.group(1).upper()}"
+    return None
+
+
+def _format_tok_short(count: int) -> str:
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 1000:
+        return f"{round(count / 1000)}k"
+    return str(count)
+
+
+def _format_subagent_finish_meta(item: dict[str, Any], duration_s: float | None) -> str:
+    parts: list[str] = []
+    verdict = _extract_subagent_verdict(item)
+    if verdict:
+        parts.append(verdict)
+    usage = item.get("usage")
+    if isinstance(usage, dict):
+        turns = usage.get("turns")
+        if isinstance(turns, int) and turns > 0:
+            parts.append(f"{turns} turn{'s' if turns != 1 else ''}")
+        ctx = usage.get("contextTokens")
+        if isinstance(ctx, int) and ctx > 0:
+            parts.append(f"ctx={_format_tok_short(ctx)}")
+    if duration_s is not None and duration_s >= 0.5:
+        parts.append(f"{round(duration_s)}s")
+    err = str(item.get("errorMessage") or "").strip()
+    if err and item.get("status") in ("failed", "aborted"):
+        short_err = " ".join(err.split())[:80]
+        parts.append(f"err={short_err}")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+class BenchmarkProgressTracker:
+    """Observer for pi RPC events that emits terse progress milestones to `harness.log` / stdout.
+
+    Tracks subagent role/task start & stop transitions, high-signal workspace file
+    updates (`TASKS.md` diffs, `handoff/`, `chapters/`, `main.md`, `review.pdf`,
+    `BENCHMARK_SUMMARY.md`), and `git commit`/`git merge` milestones without
+    adding prompt overhead or per-token log spam.
+    """
+
+    def __init__(self, *, workdir: Path, prefix: str, log) -> None:
+        self._workdir = workdir.resolve()
+        self._prefix = prefix
+        self._log = log
+        self._active_calls: dict[str, dict[str, Any]] = {}
+        self._tasks_snap: dict[str, Any] | None = _parse_tasks_snapshot(self._workdir / "TASKS.md")
+        self._watched_mtimes: dict[str, int] = {}
+        for rel in _WATCHED_MTIME_FILES:
+            st = self._stat_mtime(self._workdir / rel)
+            if st is not None:
+                self._watched_mtimes[rel] = st
+        self._last_head: str | None = self._read_head()
+
+    def _emit(self, msg: str) -> None:
+        self._log(f"{self._prefix} {msg}")
+
+    @staticmethod
+    def _stat_mtime(path: Path) -> int | None:
+        try:
+            return path.stat().st_mtime_ns if path.is_file() else None
+        except OSError:
+            return None
+
+    def _read_head(self) -> str | None:
+        if not (self._workdir / ".git").exists():
+            return None
+        proc = _git(["rev-parse", "--short", "HEAD"], self._workdir)
+        return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
+
+    def _rel_important_path(self, raw_path: Any) -> str | None:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        p = Path(raw_path)
+        p = p.resolve() if p.is_absolute() else (self._workdir / p).resolve()
+        try:
+            rel = p.relative_to(self._workdir).as_posix()
+        except ValueError:
+            return None
+        if rel in _IMPORTANT_FILES or any(rel.startswith(d) for d in _IMPORTANT_DIRS):
+            return rel
+        return None
+
+    def _format_tasks_update(self, verb: str) -> str:
+        cur = _parse_tasks_snapshot(self._workdir / "TASKS.md")
+        prev = self._tasks_snap
+        self._tasks_snap = cur
+        if cur is None:
+            return f"file {verb}: TASKS.md"
+        bits = [f"{len(cur['done'])}/{cur['total']} done"]
+        if cur["blocked"]:
+            bits.append(f"{len(cur['blocked'])} blocked")
+        elif cur["open"]:
+            bits.append(f"{len(cur['open'])} open")
+        if cur["status_done"]:
+            bits.append("Status: done")
+        if prev is not None:
+            prev_done = set(prev["done"])
+            prev_blocked = set(prev["blocked"])
+            added_done = [t for t in cur["done"] if t not in prev_done]
+            added_blocked = [t for t in cur["blocked"] if t not in prev_blocked]
+            if added_done:
+                shown = ", ".join(added_done[:6]) + ("..." if len(added_done) > 6 else "")
+                bits.append(f"+done: {shown}")
+            if added_blocked:
+                shown = ", ".join(added_blocked[:4]) + ("..." if len(added_blocked) > 4 else "")
+                bits.append(f"+blocked: {shown}")
+        return f"file {verb}: TASKS.md ({', '.join(bits)})"
+
+    def _check_watched_files(self, *, skip: str | None = None) -> None:
+        for rel in _WATCHED_MTIME_FILES:
+            if rel == skip:
+                continue
+            path = self._workdir / rel
+            mtime = self._stat_mtime(path)
+            if mtime is None or self._watched_mtimes.get(rel) == mtime:
+                continue
+            self._watched_mtimes[rel] = mtime
+            if rel == "TASKS.md":
+                self._emit(self._format_tasks_update("updated"))
+            elif rel == "review.pdf":
+                try:
+                    kb = max(1, path.stat().st_size // 1024)
+                    self._emit(f"file updated: review.pdf ({kb} KB)")
+                except OSError:
+                    self._emit("file updated: review.pdf")
+            else:
+                self._emit(f"file updated: {rel}")
+
+    def _check_git_commit(self, command: str) -> None:
+        if "git commit" not in command and "git merge" not in command:
+            return
+        head = self._read_head()
+        if head and head != self._last_head:
+            self._last_head = head
+            proc = _git(["log", "-1", "--format=%s"], self._workdir)
+            subj = proc.stdout.strip()[:90] if proc.returncode == 0 else ""
+            self._emit(f"commit {head}: {subj}" if subj else f"commit {head}")
+
+    def _on_subagent_start(self, call_id: str, args: dict[str, Any], now: float) -> None:
+        if isinstance(args.get("tasks"), list) and args["tasks"]:
+            mode = "parallel"
+            raw_items = [x for x in args["tasks"] if isinstance(x, dict)]
+        elif isinstance(args.get("chain"), list) and args["chain"]:
+            mode = "chain"
+            raw_items = [x for x in args["chain"] if isinstance(x, dict)]
+        else:
+            mode = "single"
+            raw_items = [{"agent": args.get("agent"), "task": args.get("task")}]
+
+        items = [
+            {
+                "agent": str(it.get("agent") or "subagent"),
+                "title": _summarize_task_title(str(it.get("task") or "")),
+            }
+            for it in raw_items
+        ]
+        state: dict[str, Any] = {
+            "tool": "subagent",
+            "mode": mode,
+            "started_at": now,
+            "items": items,
+            "statuses": {},
+            "item_starts": {},
+        }
+        self._active_calls[call_id] = state
+        total = len(items)
+        if total > 1:
+            self._emit(f"subagent batch start ({mode}, {total} tasks)")
+        elif total == 1:
+            state["statuses"][0] = "running"
+            state["item_starts"][0] = now
+            self._emit(f"subagent start: {items[0]['agent']} — {items[0]['title']}")
+
+    def _process_subagent_results(
+        self, state: dict[str, Any], results: list[Any], now: float, *, final: bool
+    ) -> None:
+        items = state["items"]
+        total = max(len(results), len(items))
+        statuses: dict[int, str] = state["statuses"]
+        item_starts: dict[int, float] = state["item_starts"]
+
+        for idx, item in enumerate(results):
+            if not isinstance(item, dict):
+                continue
+            status = str(item.get("status") or ("completed" if final else "pending"))
+            agent = str(item.get("agent") or (items[idx]["agent"] if idx < len(items) else "subagent"))
+            title = (
+                items[idx]["title"]
+                if idx < len(items)
+                else _summarize_task_title(str(item.get("task") or ""))
+            )
+            slot = f" [{idx + 1}/{total}]" if total > 1 else ""
+            prev = statuses.get(idx)
+
+            if status == "running" and prev not in ("running", "completed", "failed", "aborted"):
+                statuses[idx] = "running"
+                item_starts[idx] = now
+                self._emit(f"subagent start{slot}: {agent} — {title}")
+            elif status in ("completed", "failed", "aborted") and prev != status:
+                statuses[idx] = status
+                started = item_starts.get(idx, state["started_at"])
+                meta = _format_subagent_finish_meta(item, now - started)
+                self._emit(f"subagent stop{slot}: {agent} — {title} -> {status}{meta}")
+
+    def handle_event(self, obj: dict[str, Any]) -> None:
+        etype = obj.get("type")
+        if etype not in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
+            return
+        tool_name = str(obj.get("toolName") or obj.get("name") or "")
+        call_id = str(obj.get("toolCallId") or "")
+        now = time.monotonic()
+
+        if etype == "tool_execution_start":
+            raw_args = obj.get("args")
+            args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+            if tool_name == "subagent":
+                self._on_subagent_start(call_id, args, now)
+            elif tool_name in ("write", "edit", "bash"):
+                self._active_calls[call_id] = {"tool": tool_name, "args": args, "started_at": now}
+            return
+
+        if etype == "tool_execution_update":
+            if tool_name != "subagent":
+                return
+            state = self._active_calls.get(call_id)
+            if state is None:
+                raw_args = obj.get("args")
+                args = raw_args if isinstance(raw_args, dict) else {}
+                self._on_subagent_start(call_id, args, now)
+                state = self._active_calls[call_id]
+            partial = obj.get("partialResult")
+            details = partial.get("details") if isinstance(partial, dict) else None
+            results = details.get("results") if isinstance(details, dict) else None
+            if isinstance(results, list):
+                self._process_subagent_results(state, results, now, final=False)
+            return
+
+        # tool_execution_end
+        is_error = bool(obj.get("isError"))
+        state = self._active_calls.pop(call_id, None)
+
+        if tool_name == "subagent":
+            res = obj.get("result")
+            details = res.get("details") if isinstance(res, dict) else None
+            results = details.get("results") if isinstance(details, dict) else None
+            if state is None:
+                mode = str(details.get("mode") or "single") if isinstance(details, dict) else "single"
+                state = {
+                    "tool": "subagent",
+                    "mode": mode,
+                    "started_at": now,
+                    "items": [],
+                    "statuses": {},
+                    "item_starts": {},
+                }
+            if isinstance(results, list):
+                self._process_subagent_results(state, results, now, final=True)
+                if len(results) > 1:
+                    ok_n = sum(1 for r in results if isinstance(r, dict) and r.get("status") == "completed")
+                    started_at = state["started_at"]
+                    dur = round(now - started_at) if isinstance(started_at, (int, float)) else 0
+                    dur_s = f" ({dur}s)" if dur > 0 else ""
+                    self._emit(
+                        f"subagent batch done ({state['mode']}): {ok_n}/{len(results)} completed{dur_s}"
+                    )
+            self._check_watched_files()
+            return
+
+        if is_error:
+            return
+
+        raw_state_args = (state or {}).get("args")
+        raw_ev_args = obj.get("args")
+        if isinstance(raw_state_args, dict):
+            end_args: dict[str, Any] = raw_state_args
+        elif isinstance(raw_ev_args, dict):
+            end_args = raw_ev_args
+        else:
+            end_args = {}
+        if tool_name in ("write", "edit"):
+            rel = self._rel_important_path(end_args.get("path") or end_args.get("file_path"))
+            if rel is not None:
+                verb = "written" if tool_name == "write" else "edited"
+                st = self._stat_mtime(self._workdir / rel)
+                if st is not None and rel in _WATCHED_MTIME_FILES:
+                    self._watched_mtimes[rel] = st
+                if rel == "TASKS.md":
+                    self._emit(self._format_tasks_update(verb))
+                else:
+                    self._emit(f"file {verb}: {rel}")
+        elif tool_name == "bash":
+            cmd = str(end_args.get("command") or "")
+            self._check_watched_files()
+            self._check_git_commit(cmd)
+
+
+def _find_harness_log_start_utc(harness_log: Path, cs_name: str, test: str) -> datetime | None:
+    """Recover the first start timestamp for `(cs_name, test)` from `harness.log`."""
+    if not harness_log.is_file():
+        return None
+    marker = f"=== {cs_name}/{test}: starting ==="
+    try:
+        with harness_log.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if marker in line:
+                    token = line.split(" ", 1)[0].strip()
+                    ts = pi_runner._parse_iso_utc(token)
+                    if ts is not None:
+                        return ts
+    except OSError:
+        return None
+    return None
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -387,6 +821,8 @@ def run_one_test(
     output_dir: Path,
     model_id: str,
     log,
+    resume: bool = False,
+    prior_entry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cs = config_set_by_name(cs_name)
     ws = root / cs_name / test
@@ -398,119 +834,196 @@ def run_one_test(
         "warnings": [],
         "turns": [],
     }
-    log(f"[{test}/{cs_name}] workspace setup")
 
-    try:
-        if test == "code":
-            workdir, warns = setup_code_workspace(opts, ws, cs)
-        else:
-            workdir, warns = setup_text_workspace(opts, ws, cs)
-        entry["warnings"].extend(warns)
-        for w in warns:
-            log(f"[{test}/{cs_name}] warning: {w}")
-    except (RuntimeError, OSError) as exc:
-        entry["warnings"].append(str(exc))
-        log(f"[{test}/{cs_name}] SETUP FAILED: {exc}")
-        return entry
+    expected_workdir = ws / ("repo" if test == "code" else "workspace")
+    resuming_existing = resume and (expected_workdir / ".git").exists()
+
+    if resuming_existing:
+        workdir = expected_workdir
+        log(f"[{test}/{cs_name}] resuming existing workspace: {workdir}")
+        entry["resumed"] = True
+    else:
+        log(f"[{test}/{cs_name}] workspace setup")
+        try:
+            if test == "code":
+                workdir, warns = setup_code_workspace(opts, ws, cs)
+            else:
+                workdir, warns = setup_text_workspace(opts, ws, cs)
+            entry["warnings"].extend(warns)
+            for w in warns:
+                log(f"[{test}/{cs_name}] warning: {w}")
+        except (RuntimeError, OSError) as exc:
+            entry["warnings"].append(str(exc))
+            log(f"[{test}/{cs_name}] SETUP FAILED: {exc}")
+            return entry
 
     stub_path = Path(__file__).resolve().parent / "stub_pi.py" if opts.stub_pi else None
-    cmd = pi_runner.build_pi_cmd(
-        opts,
-        agent_dir=agent_dir,
-        session_dir=session_dir,
-        run_name=f"bench-{test}-{cs_name}",
-        model_id=model_id,
-        stub_pi_path=stub_path,
-    )
-    env = pi_runner.pi_env(agent_dir, cs)
-    env["BENCH_TEST"] = test
-    if os.environ.get("BENCH_STUB_DEFER_SUMMARY"):
-        env["BENCH_STUB_DEFER_SUMMARY"] = os.environ["BENCH_STUB_DEFER_SUMMARY"]
-    client = PiRpcClient(
-        cmd,
-        cwd=workdir,
-        env=env,
-        transcript=ws / "transcript.jsonl",
-        stderr_log=ws / "stderr.log",
-        turn_timeout_s=opts.turn_timeout_s,
-        verbose=not opts.quiet,
-    )
-
+    run_name = f"bench-{test}-{cs_name}"
     effective_test_cmd = _effective_test_cmd(workdir, opts) if test == "code" else opts.test_cmd
-    start_utc = _utcnow()
-    max_context = 0
-    sent: set[str] = set()
-    if opts.stub_pi:
-        prompt = prompts.stub_initial_prompt(test)
-    elif test == "code":
-        prompt = prompts.initial_prompt_code(
-            cs, opts.repo_ref, repo_name_from_url(opts.repo), effective_test_cmd
-        )
-    else:
-        prompt = prompts.initial_prompt_text(cs, Path(opts.paper).name)
-    sent.add("initial")
 
-    try:
-        client.start()
-    except (OSError, PiRpcError) as exc:
-        entry["warnings"].append(f"pi start failed: {exc}")
-        log(f"[{test}/{cs_name}] pi start failed: {exc}")
-        client.close()
-        return entry
-
-    try:
-        client.set_auto_compaction(False)
-        entry["status"] = "ok"
-        turn_no = 0
-        while turn_no < opts.max_turns:
-            t0 = time.monotonic()
+    session_file: Path | None = None
+    session_start_utc: datetime | None = None
+    if resuming_existing and not opts.resume_fresh_session:
+        session_file = pi_runner.find_session_for_run(session_dir, run_name=run_name, workdir=workdir)
+        if session_file is not None:
             try:
-                result = client.send_prompt(prompt, timeout=opts.turn_timeout_s)
-            except PiRpcError as exc:
-                entry["status"] = "failed"
-                entry["warnings"].append(f"turn {turn_no + 1} RPC error: {exc}")
-                log(f"[{test}/{cs_name}] turn {turn_no + 1} RPC error: {exc}")
-                break
-            turn_no += 1
-            ctx = client.get_context_tokens()
-            max_context = max(max_context, ctx or 0)
-            rec = {
-                "turn": turn_no,
-                "settled": result.settled,
-                "aborted": result.aborted,
-                "events": result.events,
-                "errors": result.errors,
-                "context_tokens": ctx,
-                "duration_s": round(time.monotonic() - t0, 1),
-            }
-            entry["turns"].append(rec)
-            for err in result.errors:
-                entry["warnings"].append(f"turn {turn_no}: {err}")
-            if not result.settled:
-                entry["status"] = "failed"
-                log(f"[{test}/{cs_name}] turn {turn_no} did not settle; aborting and stopping")
-                client.abort()
-                break
-            log(f"[{test}/{cs_name}] turn {turn_no} settled (ctx={ctx})")
+                repair_info = pi_runner.repair_session_file(session_file)
+                session_start_utc = repair_info.get("start_utc")
+                repaired = repair_info.get("repaired_tool_calls") or []
+                truncated = repair_info.get("truncated_lines") or 0
+                detail = ""
+                if repaired or truncated:
+                    detail = (
+                        f" (repaired {len(repaired)} dangling tool call(s), {truncated} truncated line(s))"
+                    )
+                log(f"[{test}/{cs_name}] resuming pi session {session_file.name}{detail}")
+            except (OSError, ValueError) as exc:
+                msg = f"could not repair prior session {session_file.name} ({exc}); starting fresh session"
+                entry["warnings"].append(msg)
+                log(f"[{test}/{cs_name}] warning: {msg}")
+                session_file = None
+        else:
+            log(f"[{test}/{cs_name}] no prior pi session found; resuming workspace with fresh session")
+    elif resuming_existing and opts.resume_fresh_session:
+        log(f"[{test}/{cs_name}] --resume-fresh-session set; starting fresh pi session on existing workspace")
 
-            state = probe_workspace(test, workdir)
-            if state["summary_ok"] and state["tasks_open_unblocked"] == 0:
-                log(f"[{test}/{cs_name}] mission complete after turn {turn_no}")
-                break
-            nxt, phase = _choose_next(test, state, sent, effective_test_cmd)
-            if nxt is None:
-                log(f"[{test}/{cs_name}] no further work indicated; stopping after turn {turn_no}")
-                break
-            sent.add(phase or "unknown")
-            prompt = nxt
-            log(f"[{test}/{cs_name}] sending phase '{phase}'")
-    finally:
-        client.close()
+    now_utc = _utcnow()
+    if resuming_existing:
+        prior_start = pi_runner._parse_iso_utc((prior_entry or {}).get("start_utc"))
+        log_start = _find_harness_log_start_utc(root / "harness.log", cs_name, test)
+        start_utc = prior_start or session_start_utc or log_start or now_utc
+        entry["resumed_at_utc"] = now_utc.isoformat()
+        entry["resumed_session"] = str(session_file) if session_file else None
+    else:
+        start_utc = now_utc
+
+    max_context = int((prior_entry or {}).get("max_context_tokens") or 0)
+    pre_state = probe_workspace(test, workdir) if resuming_existing else None
+
+    if (
+        resuming_existing
+        and pre_state is not None
+        and pre_state["summary_ok"]
+        and pre_state["tasks_open_unblocked"] == 0
+    ):
+        log(
+            f"[{test}/{cs_name}] resumed workspace already complete "
+            "(BENCHMARK_SUMMARY.md present, 0 open unblocked tasks); skipping agent turns"
+        )
+        entry["status"] = "ok"
+    else:
+        cmd = pi_runner.build_pi_cmd(
+            opts,
+            agent_dir=agent_dir,
+            session_dir=session_dir,
+            run_name=run_name,
+            model_id=model_id,
+            stub_pi_path=stub_path,
+            session_file=session_file,
+        )
+        env = pi_runner.pi_env(agent_dir, cs)
+        env["BENCH_TEST"] = test
+        if resuming_existing:
+            env["BENCH_RESUMED"] = "1"
+        if os.environ.get("BENCH_STUB_DEFER_SUMMARY"):
+            env["BENCH_STUB_DEFER_SUMMARY"] = os.environ["BENCH_STUB_DEFER_SUMMARY"]
+        tracker = BenchmarkProgressTracker(workdir=workdir, prefix=f"[{test}/{cs_name}]", log=log)
+        client = PiRpcClient(
+            cmd,
+            cwd=workdir,
+            env=env,
+            transcript=ws / "transcript.jsonl",
+            stderr_log=ws / "stderr.log",
+            turn_timeout_s=opts.turn_timeout_s,
+            verbose=not opts.quiet,
+            on_event=tracker.handle_event,
+        )
+
+        sent: set[str] = set()
+        if opts.stub_pi:
+            prompt = prompts.stub_initial_prompt(test)
+        elif resuming_existing and pre_state is not None:
+            if test == "code":
+                prompt = prompts.resume_prompt_code(
+                    pre_state, effective_test_cmd, session_resumed=session_file is not None
+                )
+            else:
+                prompt = prompts.resume_prompt_text(pre_state, session_resumed=session_file is not None)
+        elif test == "code":
+            prompt = prompts.initial_prompt_code(
+                cs, opts.repo_ref, repo_name_from_url(opts.repo), effective_test_cmd
+            )
+        else:
+            prompt = prompts.initial_prompt_text(cs, Path(opts.paper).name)
+        sent.add("initial")
+
+        try:
+            client.start()
+        except (OSError, PiRpcError) as exc:
+            entry["warnings"].append(f"pi start failed: {exc}")
+            log(f"[{test}/{cs_name}] pi start failed: {exc}")
+            client.close()
+            return entry
+
+        try:
+            client.set_auto_compaction(False)
+            entry["status"] = "ok"
+            turn_no = 0
+            while turn_no < opts.max_turns:
+                t0 = time.monotonic()
+                try:
+                    result = client.send_prompt(prompt, timeout=opts.turn_timeout_s)
+                except PiRpcError as exc:
+                    entry["status"] = "failed"
+                    entry["warnings"].append(f"turn {turn_no + 1} RPC error: {exc}")
+                    log(f"[{test}/{cs_name}] turn {turn_no + 1} RPC error: {exc}")
+                    break
+                turn_no += 1
+                ctx = client.get_context_tokens()
+                max_context = max(max_context, ctx or 0)
+                rec = {
+                    "turn": turn_no,
+                    "settled": result.settled,
+                    "aborted": result.aborted,
+                    "events": result.events,
+                    "errors": result.errors,
+                    "context_tokens": ctx,
+                    "duration_s": round(time.monotonic() - t0, 1),
+                }
+                entry["turns"].append(rec)
+                for err in result.errors:
+                    entry["warnings"].append(f"turn {turn_no}: {err}")
+                if not result.settled:
+                    entry["status"] = "failed"
+                    log(f"[{test}/{cs_name}] turn {turn_no} did not settle; aborting and stopping")
+                    client.abort()
+                    break
+                log(f"[{test}/{cs_name}] turn {turn_no} settled (ctx={ctx})")
+
+                state = probe_workspace(test, workdir)
+                if state["summary_ok"] and state["tasks_open_unblocked"] == 0:
+                    log(f"[{test}/{cs_name}] mission complete after turn {turn_no}")
+                    break
+                if result.errors:
+                    entry["status"] = "failed"
+                    log(f"[{test}/{cs_name}] turn {turn_no} ended with engine errors; stopping")
+                    break
+                nxt, phase = _choose_next(test, state, sent, effective_test_cmd)
+                if nxt is None:
+                    log(f"[{test}/{cs_name}] no further work indicated; stopping after turn {turn_no}")
+                    break
+                sent.add(phase or "unknown")
+                prompt = nxt
+                log(f"[{test}/{cs_name}] sending phase '{phase}'")
+        finally:
+            client.close()
 
     end_utc = _utcnow()
     entry["start_utc"] = start_utc.isoformat()
     entry["end_utc"] = end_utc.isoformat()
     entry["duration_s"] = round((end_utc - start_utc).total_seconds(), 1)
+    if resuming_existing:
+        entry["resume_duration_s"] = round((end_utc - now_utc).total_seconds(), 1)
     entry["max_context_tokens"] = max_context
     entry["context_target_met"] = max_context >= opts.min_context_tokens
     entry["workspace"] = str(ws)
@@ -665,6 +1178,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--base-url", default=None, help="engine base URL (default: $BENCH_BASE_URL or http://127.0.0.1:8080)"
     )
     p.add_argument("--model", default=None, help="model id (default: $BENCH_MODEL or first served)")
+    p.add_argument(
+        "--thinking",
+        default=None,
+        choices=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+        help=(
+            "pi thinking/reasoning level (default: $BENCH_THINKING or 'high'); "
+            "the engine's chat template must accept the level"
+        ),
+    )
     p.add_argument("--repo", default=None, help="code-test repo URL")
     p.add_argument("--repo-ref", default=None, help="code-test repo ref (default: $BENCH_REPO_REF or 7.6.0)")
     p.add_argument("--shallow", type=int, default=None, help="clone depth (smoke runs)")
@@ -714,6 +1236,21 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--pdf-selftest", action="store_true", help="verify the pandoc/KOMA pipeline and exit")
     p.add_argument("--clean", action="store_true", help="delete workspaces after the run (summary is kept)")
+    p.add_argument(
+        "--resume",
+        default=None,
+        metavar="RUN_DIR|latest",
+        help=(
+            "resume an interrupted benchmark run directory (or 'latest' under --workspace-root); "
+            "skips completed tests, preserves workspaces/worktrees, and repairs + continues the pi session "
+            "(default: $BENCH_RESUME)"
+        ),
+    )
+    p.add_argument(
+        "--resume-fresh-session",
+        action="store_true",
+        help="with --resume, keep the existing workspace/git state but start a fresh pi session",
+    )
     p.add_argument("--quiet", action="store_true", help="suppress per-event progress output")
     return p
 
@@ -727,6 +1264,7 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
         "pi_bin",
         "base_url",
         "model",
+        "thinking",
         "repo",
         "repo_ref",
         "test_cmd",
@@ -747,6 +1285,8 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
         opts.min_context_tokens = args.min_context
     if args.shallow is not None:
         opts.shallow = args.shallow
+    if args.resume is not None:
+        opts.resume = args.resume
     opts.max_turns = args.max_turns
     opts.turn_timeout_s = args.turn_timeout
     opts.stub_pi = args.stub_pi
@@ -754,6 +1294,7 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
     opts.skip_metrics = args.skip_metrics
     opts.skip_referee = args.skip_referee
     opts.clean_workspace = args.clean
+    opts.resume_fresh_session = args.resume_fresh_session
     opts.quiet = args.quiet
 
     if opts.max_turns < 1:
@@ -776,7 +1317,46 @@ def main(argv: list[str] | None = None) -> int:
     if args.pdf_selftest:
         return run_pdf_selftest(opts)
 
-    config_sets = [config_set_by_name(n) for n in (opts.config_sets or [cs.name for cs in CONFIG_SETS])]
+    resuming = bool(opts.resume)
+    prior_summary: dict[str, Any] = {}
+    if opts.resume:
+        root = resolve_resume_dir(opts.resume, opts.workspace_root)
+        stamp = root.name
+        existing_summary_path = root / "run-summary.json"
+        if existing_summary_path.is_file():
+            try:
+                loaded = json.loads(existing_summary_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    prior_summary = loaded
+            except (OSError, ValueError):
+                prior_summary = {}
+        if (
+            args.config_set is None
+            and not opts.config_sets
+            and isinstance(prior_summary.get("config_sets"), list)
+        ):
+            valid_sets = [n for n in prior_summary["config_sets"] if isinstance(n, str)]
+            if valid_sets:
+                opts.config_sets = tuple(valid_sets)
+        config_sets = [config_set_by_name(n) for n in (opts.config_sets or [cs.name for cs in CONFIG_SETS])]
+        if args.test is None:
+            prior_tests_opt = (prior_summary.get("options") or {}).get("tests")
+            if isinstance(prior_tests_opt, list):
+                valid_tests = tuple(t for t in prior_tests_opt if t in TESTS_ORDER)
+                if valid_tests:
+                    opts.tests = valid_tests
+            else:
+                # Older run killed before run-summary.json existed: if only `text` exists on disk
+                # (since default order runs `code` first), infer `("text",)`.
+                has_code = any((root / cs.name / "code").exists() for cs in config_sets)
+                has_text = any((root / cs.name / "text").exists() for cs in config_sets)
+                if has_text and not has_code:
+                    opts.tests = ("text",)
+    else:
+        config_sets = [config_set_by_name(n) for n in (opts.config_sets or [cs.name for cs in CONFIG_SETS])]
+        stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
+        root = opts.workspace_root.expanduser() / stamp
+        root.mkdir(parents=True, exist_ok=True)
 
     engine: pi_runner.EngineInfo | None = None
     try:
@@ -793,9 +1373,6 @@ def main(argv: list[str] | None = None) -> int:
     model_id = opts.model or (engine.model_id if engine else "stub-model")
     context_window = engine.context_window if engine else pi_runner.FALLBACK_CONTEXT_WINDOW
 
-    stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
-    root = opts.workspace_root.expanduser() / stamp
-    root.mkdir(parents=True, exist_ok=True)
     agent_dir = root / "agent-dir"
     pi_runner.setup_agent_dir(
         agent_dir,
@@ -815,6 +1392,11 @@ def main(argv: list[str] | None = None) -> int:
         if not opts.quiet:
             print(line, flush=True)
 
+    prior_test_entries = [
+        e
+        for e in (prior_summary.get("tests") or [])
+        if isinstance(e, dict) and e.get("config_set") and e.get("test")
+    ]
     summary: dict[str, Any] = {
         "stamp": stamp,
         "engine": (
@@ -827,10 +1409,10 @@ def main(argv: list[str] | None = None) -> int:
                 "base_url": engine.base_url if engine else opts.base_url,
             }
             if engine
-            else None
+            else prior_summary.get("engine")
         ),
         "config_sets": [cs.name for cs in config_sets],
-        "tests": [],
+        "tests": list(prior_test_entries),
         "options": {
             "tests": list(opts.tests),
             "max_turns": opts.max_turns,
@@ -840,6 +1422,7 @@ def main(argv: list[str] | None = None) -> int:
             "repo": opts.repo,
             "repo_ref": opts.repo_ref,
             "test_cmd": opts.test_cmd,
+            "thinking": opts.thinking,
             "paper": str(opts.paper),
         },
     }
@@ -854,9 +1437,29 @@ def main(argv: list[str] | None = None) -> int:
         keep_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(summary_path, keep_dir / f"run-summary-{stamp}.json")
 
+    if resuming:
+        log(f"=== resuming run {stamp} ({root}) ===")
+    # Persist initial summary early so interrupted runs always record their options.
+    _save_summary()
+
     for cs in config_sets:
         for test in opts.tests:
-            log(f"=== {cs.name}/{test}: starting ===")
+            existing_idx: int | None = None
+            existing_entry: dict[str, Any] | None = None
+            for idx, item in enumerate(summary["tests"]):
+                if item.get("config_set") == cs.name and item.get("test") == test:
+                    existing_idx = idx
+                    existing_entry = item
+            if (
+                resuming
+                and existing_entry is not None
+                and existing_entry.get("status") in ("ok", "ok-with-warnings")
+            ):
+                log(f"=== {cs.name}/{test}: already {existing_entry['status']}, skipping (resume) ===")
+                continue
+            expected_dir = root / cs.name / test / ("repo" if test == "code" else "workspace")
+            is_existing = resuming and (expected_dir / ".git").exists()
+            log(f"=== {cs.name}/{test}: {'resuming' if is_existing else 'starting'} ===")
             entry = run_one_test(
                 test=test,
                 cs_name=cs.name,
@@ -868,8 +1471,13 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=output_dir,
                 model_id=model_id,
                 log=log,
+                resume=resuming,
+                prior_entry=existing_entry,
             )
-            summary["tests"].append(entry)
+            if existing_idx is not None:
+                summary["tests"][existing_idx] = entry
+            else:
+                summary["tests"].append(entry)
             _save_summary()
             log(f"=== {cs.name}/{test}: {entry['status']} ({entry.get('duration_s', '?')}s) ===")
 
