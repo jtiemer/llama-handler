@@ -417,3 +417,14 @@ def test_cmd_open_uses_isolated_origin_and_no_webui_flag(monkeypatch, capsys):
 
     upd_args = parser.parse_args(["update", "llama-rocm", "--no-webui"])
     assert "--no-webui" in containers._ignored_update_replay_flags(upd_args)
+
+
+def test_package_version_matches_pyproject():
+    import re
+
+    from llama_handler import __version__
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
+    assert match is not None
+    assert __version__ == match.group(1)

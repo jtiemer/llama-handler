@@ -108,6 +108,7 @@ Global flags usable **before or after** any subcommand: `--host`, `--port`,
 - [docs/usage.md](docs/usage.md) — full command flags, environment variables, config schema, and module layout
 - [docs/metrics.md](docs/metrics.md) — Parquet schema, incremental pickup, config snapshots, and DuckDB queries
 - [docs/benchmark.md](docs/benchmark.md) — opt-in pi-agent benchmark harness, CLI flags, RPC architecture, and windowed metrics
+- [CHANGELOG.md](CHANGELOG.md) — release history and version changes
 - [docs/compatibility.md](docs/compatibility.md) — platform, runtime, hardware profiles, memory reserves, and security
 - [docs/roadmap.md](docs/roadmap.md) — implementation status and tracked GitHub issues
 - [docs/findings.md](docs/findings.md) — archived 2026-12-06 code review (F1–F13)
