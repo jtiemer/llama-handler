@@ -60,6 +60,7 @@ from llama_handler.engines import (
     wait_for_server,
 )
 from llama_handler.hardware import PROFILES, detect_hardware, profile_as_dict
+from llama_handler.hf import start_hf_download
 from llama_handler.http_client import api_url
 
 # ---------------------------------------------------------------------------
@@ -550,6 +551,23 @@ def _require_live_engine(args: argparse.Namespace) -> tuple[int, str]:
 
 
 def cmd_models(args: argparse.Namespace) -> None:
+    if getattr(args, "action", None) == "add":
+        if not getattr(args, "repo", None):
+            die("missing repository ID; usage: `llama-handler models add <owner/repo> [--include PATTERN]`")
+        hf_cache = Path(args.hf_cache).expanduser().resolve()
+        pid, log_path = start_hf_download(
+            args.repo,
+            hf_cache,
+            include=getattr(args, "include", []),
+            revision=getattr(args, "revision", None),
+        )
+        print(f"Started background Hugging Face download for '{args.repo}' (PID {pid})")
+        print(f"  Cache:   {hf_cache / 'hub'}")
+        print(f"  Log:     {log_path}")
+        print(f"  Follow:  tail -f {log_path}")
+        print("  Next:    run `llama-handler config scan` once finished to register it in models-config.yaml")
+        return
+
     if getattr(args, "scan", False):
         _cmd_models_scan(args)
         return
@@ -1026,7 +1044,31 @@ def build_parser() -> argparse.ArgumentParser:
         "models",
         aliases=["list", "ls"],
         parents=[common],
-        help="List models on the active engine (or --scan HF cache)",
+        help="List models on active engine, `--scan` HF cache, or `models add <owner/repo>`",
+    )
+    p_models.add_argument(
+        "action",
+        nargs="?",
+        choices=["add"],
+        default=None,
+        help="Optional action: `add` to download a model repo from Hugging Face in the background",
+    )
+    p_models.add_argument(
+        "repo",
+        nargs="?",
+        default=None,
+        help="Hugging Face repo ID (`owner/repo`) for `models add`",
+    )
+    p_models.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        help="Glob pattern to include when downloading via `models add` (repeatable)",
+    )
+    p_models.add_argument(
+        "--revision",
+        default=None,
+        help="Git revision (branch/tag/commit) for `models add`",
     )
     p_models.add_argument(
         "--reload", action="store_true", help="Reload presets.ini / radiance.yaml before listing"
@@ -1036,7 +1078,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_models.add_argument("--json", action="store_true", help="Print raw JSON output")
     p_models.set_defaults(func=cmd_models)
-
     p_load = sub.add_parser(
         "load", parents=[common], help="Load a model by number or ID on the active engine"
     )

@@ -127,6 +127,10 @@ on `--host:--port` (falling back to any running container's published port).
 - `models` (`list`, `ls`): Normalized table for whichever engine is live.
   `--scan` scans `hf_cache/hub/` offline and lists GGUF / RAD / checkpoint repos
   with compatible engines.
+- `models add <owner/repo> [--include PATTERN] [--revision REV]`: Verifies `hf`
+  (or legacy `huggingface-cli`) is installed and authenticated (`hf auth whoami`),
+  then starts a detached background download into `<hf_cache>/hub` logging to
+  `<hf_cache>/<owner>--<repo>.download.log`.
 - `load <index|id>`: Loads on llama.cpp (`/models/load`) or Radiance
   (`/admin/models/:id/load?wait=0`) and polls until `loaded` / `resident`.
 - `unload <index|id>`: Unloads (`--park` parks in host RAM on Radiance).
@@ -154,7 +158,7 @@ on `--host:--port` (falling back to any running container's published port).
 | `config.py` | Master YAML loading, HF cache scanner, snapshot resolution, Jinja2 renderers, mtime guard |
 | `http_client.py` | Resilient stdlib JSON HTTP client (catches `HTTPError`, `URLError`, raw `OSError`, `JSONDecodeError`) |
 | `engines.py` | Unified llama.cpp & Radiance API adapters, live engine detection, busy/idle checks |
-| `container.py` | Podman inspect/port helpers, command builders, idle-gated switching, seccomp resolution |
+| `container.py` | Runtime autodetection (`podman`/`docker`), inspect/port helpers, command builders, idle-gated switching, seccomp resolution |
+| `hf.py` | Hugging Face CLI (`hf` / `huggingface-cli`) auth check and detached background downloads (`models add`) |
 | `cli.py` | Argparse tree, command dispatch, generated `capabilities`, clean `BrokenPipeError` exit |
-| `templates/` | `presets.ini.j2`, `radiance.yaml.j2` |
 | `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |
