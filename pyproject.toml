@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llama-handler"
+version = "0.1.0"
+description = "Manage llama.cpp (ROCm/Vulkan) and Radiance podman containers and live multi-model fleets."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+authors = [{ name = "jtiemer" }]
+keywords = ["llama.cpp", "radiance", "rocm", "vulkan", "podman", "llm", "strix-halo"]
+dependencies = [
+    "PyYAML>=6.0",
+    "Jinja2>=3.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/jtiemer/llama-handler"
+Repository = "https://github.com/jtiemer/llama-handler"
+Issues = "https://github.com/jtiemer/llama-handler/issues"
+
+[project.scripts]
+llama-handler = "llama_handler.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llama_handler"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]

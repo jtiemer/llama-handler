@@ -1,1 +1,28 @@
+# Python / uv / build artifacts
 __pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# AUR build outputs
+packaging/aur/src/
+packaging/aur/pkg/
+packaging/aur/*.pkg.tar.*
+packaging/aur/llama-handler/
+
+# Strict user-data separation: never commit local secrets or user configs
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.token
+models-config.yaml
+radiance.yaml
+presets.ini
+!examples/models-config.yaml
+!src/llama_handler/data/models-config.example.yaml

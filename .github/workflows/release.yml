@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-python:
+    name: Build Python wheel & source tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Sync & test before release
+        run: |
+          uv sync --group dev
+          uv run ruff check src tests
+          uv run pytest -v
+
+      - name: Build sdist & wheel
+        run: uv build --out-dir release-dist
+
+      - name: Build clean git source tarball
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          git archive --format=tar.gz --prefix="llama-handler-${TAG}/" -o "release-dist/llama-handler-${TAG}-src.tar.gz" HEAD
+
+      - name: Upload Python & source artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-artifacts
+          path: release-dist/*
+
+  build-arch:
+    name: Build Arch Linux package (.pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git python python-yaml python-jinja python-build \
+            python-installer python-wheel python-hatchling python-pytest
+
+      - name: Build .pkg.tar.zst with makepkg
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          mkdir -p "$GITHUB_WORKSPACE/arch-dist"
+          chown builder:builder "$GITHUB_WORKSPACE/arch-dist"
+          su - builder -c "
+            set -euo pipefail
+            mkdir -p /tmp/aur-release
+            cp '$GITHUB_WORKSPACE/packaging/aur/PKGBUILD' /tmp/aur-release/PKGBUILD
+            sed -i 's/^pkgname=llama-handler-git/pkgname=llama-handler/' /tmp/aur-release/PKGBUILD
+            sed -i 's/^pkgver=.*/pkgver=${TAG#v}/' /tmp/aur-release/PKGBUILD
+            sed -i '/^provides=/d; /^conflicts=/d' /tmp/aur-release/PKGBUILD
+            sed -i '/^pkgver()/,/^}/d' /tmp/aur-release/PKGBUILD
+            sed -i \"s|git+https://github.com/jtiemer/llama-handler.git#branch=main|git+file://$GITHUB_WORKSPACE|\" /tmp/aur-release/PKGBUILD
+            cd /tmp/aur-release
+            makepkg --noconfirm
+            cp *.pkg.tar.* '$GITHUB_WORKSPACE/arch-dist/'
+          "
+
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-artifacts
+          path: arch-dist/*.pkg.tar.*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-python, build-arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd all-artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" all-artifacts/* \
+            --title "llama-handler $TAG" \
+            --generate-notes

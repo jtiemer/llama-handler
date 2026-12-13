@@ -1,0 +1,969 @@
+"""CLI argument parser, command handlers, and generated capabilities overview."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.resources
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from llama_handler import __version__
+from llama_handler.common import (
+    ALL_TARGET_CHOICES,
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_HF_CACHE,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DEFAULT_PRESET_REL,
+    DEFAULT_RADIANCE_API_KEY_ENV,
+    ENV_VARS,
+    TARGETS,
+    die,
+    resolve_target,
+    run_cmd,
+)
+from llama_handler.config import (
+    MasterConfig,
+    get_radiance_image,
+    load_master_config,
+    render_presets_ini,
+    render_radiance_yaml,
+    scan_hf_cache,
+)
+from llama_handler.container import (
+    build_llama_create_cmd,
+    build_radiance_create_cmd,
+    container_exists,
+    container_info,
+    host_ports_from_info,
+    preflight_port_and_engine,
+    print_container_logs,
+    stop_other_running_targets,
+)
+from llama_handler.engines import (
+    check_engine_busy,
+    fetch_models_raw,
+    get_radiance_api_key,
+    load_model,
+    normalize_models,
+    resolve_model,
+    set_radiance_parallel,
+    unload_model,
+    wait_for_server,
+)
+from llama_handler.hardware import PROFILES, detect_hardware, profile_as_dict
+from llama_handler.http_client import api_url
+
+# ---------------------------------------------------------------------------
+# Helpers for loading / rendering config on demand
+# ---------------------------------------------------------------------------
+
+def _maybe_load_config(args: argparse.Namespace, *, required: bool = False) -> MasterConfig | None:
+    cfg_path = Path(args.config).expanduser().resolve()
+    if not cfg_path.is_file():
+        if required:
+            return load_master_config(
+                cfg_path,
+                hf_cache_override=args.hf_cache,
+                preset_file_override=args.preset_file,
+                parallel_override=getattr(args, "parallel", None),
+                hardware_override=getattr(args, "hardware_profile", None),
+            )
+        return None
+    return load_master_config(
+        cfg_path,
+        hf_cache_override=args.hf_cache,
+        preset_file_override=args.preset_file,
+        parallel_override=getattr(args, "parallel", None),
+        hardware_override=getattr(args, "hardware_profile", None),
+    )
+
+
+def _prepare_target_config(
+    target: str,
+    args: argparse.Namespace,
+    *,
+    force_render: bool = False,
+) -> tuple[MasterConfig | None, Path]:
+    """Ensure the config file mounted into `target` exists and is up to date.
+
+    Returns `(master_config_or_none, generated_file_path)`.
+    """
+    tcfg = TARGETS[target]
+    parallel_arg = getattr(args, "parallel", None)
+    parallel_forced = parallel_arg is not None
+
+    if tcfg["engine"] == "radiance":
+        cfg = _maybe_load_config(args, required=True)
+        assert cfg is not None
+        api_key_env = DEFAULT_RADIANCE_API_KEY_ENV if get_radiance_api_key() else None
+        rad_path, wrote = render_radiance_yaml(
+            cfg,
+            port=args.port,
+            lan=getattr(args, "lan", False),
+            api_key_env=api_key_env,
+            force=force_render,
+            parallel_forced=parallel_forced,
+        )
+        if wrote:
+            print(f"Rendered Radiance config: {rad_path}")
+        return cfg, rad_path
+
+    # llama.cpp engine: render presets.ini from master YAML if present (honoring mtime guard).
+    cfg = _maybe_load_config(args, required=False)
+    if cfg is not None:
+        preset_path, wrote = render_presets_ini(
+            cfg,
+            force=force_render,
+            parallel_forced=parallel_forced,
+        )
+        if wrote:
+            print(f"Rendered llama.cpp presets: {preset_path} (profile={cfg.hardware.name}, parallel={cfg.parallel})")
+        return cfg, preset_path
+
+    # Legacy fallback when no master YAML exists yet: require presets.ini on disk.
+    preset_path = Path(args.hf_cache).expanduser().resolve() / args.preset_file
+    if not preset_path.is_file():
+        die(
+            f"preset file not found: {preset_path} (and no master config at {args.config}; "
+            "run `llama-handler config init`)"
+        )
+    return None, preset_path
+
+
+# ---------------------------------------------------------------------------
+# Subcommand handlers
+# ---------------------------------------------------------------------------
+
+def cmd_capabilities(args: argparse.Namespace) -> None:
+    """Generate the overview directly from the argparse tree so it cannot drift."""
+    parser = build_parser()
+    sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    if args.target:
+        subparser = sub_action._name_parser_map.get(args.target)
+        if subparser is None:
+            die(f"unknown command '{args.target}'; run `llama-handler capabilities` for the list")
+        print(subparser.format_help(), end="")
+        return
+
+    print(f"llama-handler {__version__} capabilities:")
+    print()
+    print("Targets (containers / engines):")
+    print("  llama-rocm (alias: rocm)         llama.cpp server on ROCm (/dev/kfd + /dev/dri)")
+    print("  llama-vulkan (alias: vulkan)     llama.cpp server on Vulkan (/dev/dri)")
+    print("  radiance                         Radiance multi-model fleet on ROCm (/dev/kfd + /dev/dri)")
+    print()
+    print("Commands:")
+    help_by_dest = {a.dest: a.help for a in sub_action._choices_actions}
+    printed: set[int] = set()
+    for name, sub in sub_action._name_parser_map.items():
+        if id(sub) in printed:
+            continue
+        printed.add(id(sub))
+        aliases = [n for n, s in sub_action._name_parser_map.items() if s is sub and n != name]
+        label = name + (f" ({', '.join(aliases)})" if aliases else "")
+        print(f"  {label:<32} {help_by_dest.get(name) or ''}")
+    print()
+    print("Global options (usable before or after the subcommand):")
+    for action in parser._actions:
+        if not action.option_strings or isinstance(action, argparse._SubParsersAction):
+            continue
+        if action.dest in {"help", "version"}:
+            continue
+        print(f"  {'/'.join(action.option_strings):<32} {action.help or ''}")
+    print()
+    print("Environment variables (defaults for matching global options):")
+    for name, default, desc in ENV_VARS:
+        print(f"  {name:<26} default: {default}  ({desc})")
+
+
+def cmd_hardware(args: argparse.Namespace) -> None:
+    cfg = _maybe_load_config(args, required=False)
+    override = getattr(args, "hardware_profile", None)
+    if override is None and cfg is not None:
+        hw = cfg.hardware
+    else:
+        try:
+            hw = detect_hardware(override)
+        except ValueError as exc:
+            die(str(exc))
+
+    if args.json:
+        print(json.dumps(profile_as_dict(hw), indent=2))
+        return
+
+    print(f"Hardware profile: {hw.name}")
+    print(f"  Description:      {hw.label}")
+    print(f"  GFX target:       {hw.gfx_target or 'unknown'}")
+    print(f"  Unified memory:   {'yes (APU)' if hw.unified_memory else 'no (discrete VRAM)'}")
+    if hw.vram_mib is not None:
+        print(f"  VRAM detected:    {hw.vram_mib} MiB ({hw.vram_mib / 1024:.1f} GiB)")
+    if hw.ram_mib is not None:
+        print(f"  System RAM:       {hw.ram_mib} MiB ({hw.ram_mib / 1024:.1f} GiB)")
+    print(f"  Default parallel: {hw.default_parallel}")
+    print(f"  Radiance headroom:{hw.radiance_gpu_headroom_mib} MiB  (placement: {hw.radiance_placement})")
+    if hw.llama_extra_env:
+        env_s = ", ".join(f"{k}={v}" for k, v in hw.llama_extra_env.items())
+        print(f"  llama ROCm env:   {env_s}")
+    if hw.notes:
+        print("  Notes:")
+        for note in hw.notes:
+            print(f"    - {note}")
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    print("Containers:")
+    for target, cfg in TARGETS.items():
+        name = cfg["container"]
+        info = container_info(name)
+        if not info:
+            print(f"  {target:<13}  {name:<13}  not created  ({cfg['image']})")
+            continue
+        state = info.get("State", {}).get("Status", "unknown")
+        image = info.get("ImageName", cfg["image"])
+        ports = host_ports_from_info(info)
+        port_note = f"  ports: {', '.join(map(str, ports))}" if ports else ""
+        print(f"  {target:<13}  {name:<13}  {state:<11}  ({image}){port_note}")
+
+    eff_port, engine = preflight_port_and_engine(args.host, args.port)
+    print(f"\nServer ({api_url(args.host, eff_port, '')}):")
+    if engine is None:
+        print("  unreachable")
+        return
+
+    raw = fetch_models_raw(args.host, eff_port, engine)
+    models = normalize_models(raw, engine)
+    active_states = {"loaded", "resident"}
+    warm_states = {"sleeping", "parked"}
+    active = [m.id for m in models if m.status in active_states]
+    warm = [m for m in models if m.status in warm_states]
+    busy = check_engine_busy(args.host, eff_port, engine)
+
+    busy_str = f", BUSY ({busy.in_flight} in-flight)" if busy.busy else ", idle"
+    warm_str = f", {len(warm)} sleeping/parked" if warm else ""
+    print(f"  reachable [{engine}] ({len(models)} models available, {len(active)} active{warm_str}{busy_str})")
+    for mid in active:
+        print(f"  active:   {mid}")
+    for m in warm:
+        print(f"  {m.status:<8}: {m.id}")
+
+
+def _do_create(args: argparse.Namespace, target: str) -> None:
+    tcfg = TARGETS[target]
+    name = tcfg["container"]
+    cfg, generated_path = _prepare_target_config(target, args, force_render=getattr(args, "force_render", False))
+
+    if container_exists(name):
+        if not args.replace:
+            die(f"container '{name}' already exists (use --replace or `update {target}`)")
+        print(f"Removing existing container '{name}'...")
+        run_cmd(["podman", "rm", "-f", name])
+
+    # Stop any other running engine container if idle; refuse with warning if busy.
+    stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
+
+    if tcfg["engine"] == "radiance":
+        cmd = build_radiance_create_cmd(
+            port=args.port,
+            hf_cache=cfg.hf_cache if cfg else Path(args.hf_cache),
+            radiance_config=generated_path,
+            cfg=cfg,
+            lan=getattr(args, "lan", False),
+            restart=getattr(args, "restart", None),
+            gpu_index=getattr(args, "gpu", None),
+            seccomp=getattr(args, "seccomp", None),
+            extra_args=getattr(args, "extra", []),
+            allow_keyless_lan=getattr(args, "allow_keyless_lan", False),
+        )
+        image_label = get_radiance_image(cfg)
+    else:
+        hw = cfg.hardware if cfg else detect_hardware(getattr(args, "hardware_profile", None))
+        hf_cache = cfg.hf_cache if cfg else Path(args.hf_cache)
+        try:
+            preset_rel = str(generated_path.relative_to(hf_cache))
+        except ValueError:
+            preset_rel = args.preset_file
+        cmd = build_llama_create_cmd(
+            target,
+            port=args.port,
+            hf_cache=hf_cache,
+            preset_file=preset_rel,
+            models_max=getattr(args, "models_max", 1),
+            memory_margin=getattr(args, "memory_margin", None),
+            extra_args=getattr(args, "extra", []),
+            lan=getattr(args, "lan", False),
+            restart=getattr(args, "restart", None),
+            hardware=hw,
+        )
+        image_label = tcfg["image"]
+
+    print(f"Creating and starting '{name}' ({image_label})...")
+    run_cmd(cmd)
+    print(f"Waiting for server health on http://{args.host}:{args.port}...")
+    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
+    if not wait_for_server(args.host, args.port, timeout=health_timeout):
+        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
+        print_container_logs(name)
+        sys.exit(1)
+    print(f"Container '{name}' ({target}) started on http://{args.host}:{args.port}")
+
+
+def cmd_create(args: argparse.Namespace) -> None:
+    target = resolve_target(args.target)
+    _do_create(args, target)
+
+
+def cmd_use(args: argparse.Namespace) -> None:
+    """One-command engine switcher: stop other engines if idle, start (or create) target."""
+    target = resolve_target(args.target)
+    tcfg = TARGETS[target]
+    name = tcfg["container"]
+    info = container_info(name)
+
+    # Always refresh generated config (respecting presets.ini mtime guard unless --parallel/--force-render).
+    _prepare_target_config(target, args, force_render=getattr(args, "force_render", False))
+
+    if info and info.get("State", {}).get("Running") and not getattr(args, "replace", False):
+        # Already running! If --parallel was explicitly passed on Radiance, apply live.
+        eff_port = (host_ports_from_info(info) or [args.port])[0]
+        if getattr(args, "parallel", None) is not None and tcfg["engine"] == "radiance":
+            set_radiance_parallel(args.host, eff_port, args.parallel)
+            print(f"'{name}' is already running; updated live max-in-flight to {args.parallel}.")
+        else:
+            print(f"'{name}' ({target}) is already running on http://{args.host}:{eff_port}.")
+        return
+
+    if not info or getattr(args, "replace", False):
+        _do_create(args, target)
+        return
+
+    # Container exists but is stopped: stop any other running engine (idle-gated), then start.
+    stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
+    run_cmd(["podman", "start", name])
+    eff_port = (host_ports_from_info(info) or [args.port])[0]
+    print(f"Waiting for server health on http://{args.host}:{eff_port}...")
+    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
+    if not wait_for_server(args.host, eff_port, timeout=health_timeout):
+        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
+        print_container_logs(name)
+        sys.exit(1)
+    print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
+
+
+def cmd_start(args: argparse.Namespace) -> None:
+    """Start target container (stopping other engines if idle; auto-creating if missing when --create)."""
+    target = resolve_target(args.target)
+    name = TARGETS[target]["container"]
+    info = container_info(name)
+    if not info:
+        if getattr(args, "auto_create", True):
+            _do_create(args, target)
+            return
+        die(f"container '{name}' does not exist; run `llama-handler create {target}` or `use {target}` first")
+
+    _prepare_target_config(target, args)
+    stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
+    run_cmd(["podman", "start", name])
+    eff_port = (host_ports_from_info(info) or [args.port])[0]
+    print(f"Waiting for server health on http://{args.host}:{eff_port}...")
+    health_timeout = 60.0 if TARGETS[target]["engine"] == "radiance" else 30.0
+    if not wait_for_server(args.host, eff_port, timeout=health_timeout):
+        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
+        print_container_logs(name)
+        sys.exit(1)
+    print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
+
+
+def cmd_stop(args: argparse.Namespace) -> None:
+    target = resolve_target(args.target)
+    tcfg = TARGETS[target]
+    name = tcfg["container"]
+    info = container_info(name)
+    if not info:
+        die(f"container '{name}' does not exist")
+    if info.get("State", {}).get("Running") and not getattr(args, "force", False):
+        eff_port = (host_ports_from_info(info) or [args.port])[0]
+        busy = check_engine_busy(args.host, eff_port, tcfg["engine"])
+        if busy.busy:
+            detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
+            print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
+            die(f"refusing to stop busy container '{name}' (pass --force to stop anyway)")
+    run_cmd(["podman", "stop", name])
+    print(f"Stopped '{name}'")
+
+
+def cmd_restart(args: argparse.Namespace) -> None:
+    target = resolve_target(args.target)
+    tcfg = TARGETS[target]
+    name = tcfg["container"]
+    info = container_info(name)
+    if not info:
+        die(f"container '{name}' does not exist; run `llama-handler create {target}` first")
+    _prepare_target_config(target, args)
+    if info.get("State", {}).get("Running") and not getattr(args, "force", False):
+        eff_port = (host_ports_from_info(info) or [args.port])[0]
+        busy = check_engine_busy(args.host, eff_port, tcfg["engine"])
+        if busy.busy:
+            detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
+            print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
+            die(f"refusing to restart busy container '{name}' (pass --force to restart anyway)")
+    run_cmd(["podman", "restart", name])
+    print(f"Restarted '{name}'")
+
+
+def cmd_remove(args: argparse.Namespace) -> None:
+    target = resolve_target(args.target)
+    name = TARGETS[target]["container"]
+    if not container_exists(name):
+        die(f"container '{name}' does not exist")
+    run_cmd(["podman", "rm", "-f", name])
+    print(f"Removed '{name}'")
+
+
+def cmd_logs(args: argparse.Namespace) -> None:
+    target = resolve_target(args.target)
+    name = TARGETS[target]["container"]
+    if not container_exists(name):
+        die(f"container '{name}' does not exist")
+    cmd = ["podman", "logs"]
+    if args.follow:
+        cmd.append("--follow")
+    cmd.extend(["--tail", str(args.tail), name])
+    try:
+        run_cmd(cmd)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+def cmd_update(args: argparse.Namespace) -> None:
+    target = resolve_target(args.target)
+    tcfg = TARGETS[target]
+    name = tcfg["container"]
+    cfg = _maybe_load_config(args, required=(tcfg["engine"] == "radiance"))
+    image = get_radiance_image(cfg) if tcfg["engine"] == "radiance" else tcfg["image"]
+
+    info = container_info(name)
+    saved_cmd: list[str] | None = None
+    if info:
+        create_cmd = info.get("Config", {}).get("CreateCommand")
+        if (
+            isinstance(create_cmd, list)
+            and create_cmd
+            and Path(create_cmd[0]).name == "podman"
+        ):
+            saved_cmd = create_cmd
+
+    if not saved_cmd or args.reset_args:
+        _prepare_target_config(target, args, force_render=True)
+
+    print(f"Pulling latest image '{image}'...")
+    run_cmd(["podman", "pull", image])
+
+    stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
+
+    if info:
+        print(f"Removing old container '{name}'...")
+        run_cmd(["podman", "rm", "-f", name])
+
+    if saved_cmd and not args.reset_args:
+        print(f"Recreating '{name}' with previous arguments...")
+        run_cmd(saved_cmd)
+        new_info = container_info(name)
+        eff_port = (host_ports_from_info(new_info) if new_info else []) or [args.port]
+        probe_port = eff_port[0]
+    else:
+        args.replace = False
+        _do_create(args, target)
+        return
+
+    print(f"Waiting for server health on http://{args.host}:{probe_port}...")
+    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
+    if not wait_for_server(args.host, probe_port, timeout=health_timeout):
+        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
+        print_container_logs(name)
+        sys.exit(1)
+    print(f"Updated and started '{name}' ({target})")
+
+
+# ---------------------------------------------------------------------------
+# Model commands (unified across llama.cpp & Radiance)
+# ---------------------------------------------------------------------------
+
+def _require_live_engine(args: argparse.Namespace) -> tuple[int, str]:
+    eff_port, engine = preflight_port_and_engine(args.host, args.port)
+    if engine is None:
+        die(
+            f"cannot reach any llama.cpp or Radiance server at http://{args.host}:{args.port}. "
+            "Run `llama-handler status` or `llama-handler use <llama-rocm|llama-vulkan|radiance>`."
+        )
+    return eff_port, engine
+
+
+def cmd_models(args: argparse.Namespace) -> None:
+    if getattr(args, "scan", False):
+        _cmd_models_scan(args)
+        return
+
+    eff_port, engine = _require_live_engine(args)
+    if args.reload:
+        # Refresh generated config before asking the live server to reload it.
+        target_hint = "radiance" if engine == "radiance" else "llama-rocm"
+        _prepare_target_config(target_hint, args)
+
+    raw = fetch_models_raw(args.host, eff_port, engine, reload_config=args.reload)
+    if args.json:
+        print(json.dumps(raw, indent=2))
+        return
+
+    models = normalize_models(raw, engine)
+    if not models:
+        print(f"No models reported by {engine}.")
+        return
+
+    if engine == "radiance":
+        print(f"{'#':>2}  {'STATE':<9}  {'IN-FLIGHT':<9}  {'MAX-SEQ':<7}  {'KIND':<7}  MODEL")
+        print(f"{'--':>2}  {'-'*9}  {'-'*9}  {'-'*7}  {'-'*7}  {'-'*36}")
+        for i, m in enumerate(models, start=1):
+            inf_s = f"{m.in_flight}" + (f"+{m.waiting}" if m.waiting else "")
+            cap_s = str(m.max_in_flight or m.max_num_seqs or "-")
+            print(f"{i:>2}  {m.status:<9}  {inf_s:<9}  {cap_s:<7}  {m.source:<7}  {m.id}")
+    else:
+        print(f"{'#':>2}  {'STATUS':<9}  {'SOURCE':<6}  {'SIDECARS':<10}  MODEL")
+        print(f"{'--':>2}  {'-'*9}  {'-'*6}  {'-'*10}  {'-'*40}")
+        for i, m in enumerate(models, start=1):
+            sidecars = ",".join(m.sidecars) or "-"
+            print(f"{i:>2}  {m.status:<9}  {m.source:<6}  {sidecars:<10}  {m.id}")
+
+
+def _cmd_models_scan(args: argparse.Namespace) -> None:
+    hf_cache = Path(args.hf_cache).expanduser().resolve()
+    scanned = scan_hf_cache(hf_cache)
+    if args.json:
+        print(
+            json.dumps(
+                [
+                    {
+                        "repo_id": s.repo_id,
+                        "kind": s.kind,
+                        "engines": s.engines,
+                        "quant_tags": s.quant_tags,
+                        "files": s.files,
+                    }
+                    for s in scanned
+                ],
+                indent=2,
+            )
+        )
+        return
+    if not scanned:
+        print(f"No GGUF, RAD, or HF checkpoint models found under {hf_cache / 'hub'}.")
+        return
+    print(f"Cached models in {hf_cache / 'hub'}:")
+    print(f"{'KIND':<10}  {'ENGINES':<26}  REPO")
+    print(f"{'-'*10}  {'-'*26}  {'-'*44}")
+    for s in scanned:
+        eng = ",".join(s.engines)
+        qnote = f"  [{', '.join(s.quant_tags)}]" if s.quant_tags else ""
+        print(f"{s.kind:<10}  {eng:<26}  {s.repo_id}{qnote}")
+
+
+def cmd_load(args: argparse.Namespace) -> None:
+    eff_port, engine = _require_live_engine(args)
+    models = normalize_models(fetch_models_raw(args.host, eff_port, engine), engine)
+    target = resolve_model(models, args.target)
+    if target.status in {"loaded", "resident"}:
+        print(f"Already {target.status}: {target.id}")
+        return
+    print(f"Loading {target.id} on {engine}...")
+    final = load_model(
+        args.host,
+        eff_port,
+        engine,
+        target.id,
+        no_wait=args.no_wait,
+        timeout=args.timeout,
+    )
+    if final is not None:
+        print(f"Model {target.id}: {final}")
+
+
+def cmd_unload(args: argparse.Namespace) -> None:
+    eff_port, engine = _require_live_engine(args)
+    models = normalize_models(fetch_models_raw(args.host, eff_port, engine), engine)
+    target = resolve_model(models, args.target)
+    if target.status in {"unloaded", "cold"} and not getattr(args, "park", False):
+        print(f"Already {target.status}: {target.id}")
+        return
+    action = "Parking" if getattr(args, "park", False) and engine == "radiance" else "Unloading"
+    print(f"{action} {target.id} on {engine}...")
+    final = unload_model(
+        args.host,
+        eff_port,
+        engine,
+        target.id,
+        park=getattr(args, "park", False),
+        no_wait=args.no_wait,
+        timeout=args.timeout,
+    )
+    if final is not None:
+        print(f"Model {target.id}: {final}")
+
+
+def cmd_reload(args: argparse.Namespace) -> None:
+    eff_port, engine = _require_live_engine(args)
+    # Re-render config from master YAML before reloading server.
+    target_hint = "radiance" if engine == "radiance" else "llama-rocm"
+    _prepare_target_config(target_hint, args, force_render=getattr(args, "force_render", False))
+
+    if not args.target:
+        raw = fetch_models_raw(args.host, eff_port, engine, reload_config=True)
+        models = normalize_models(raw, engine)
+        cfg_label = "radiance.yaml" if engine == "radiance" else "presets.ini"
+        print(f"Reloaded {cfg_label} ({len(models)} models available on {engine}).")
+        for i, m in enumerate(models, start=1):
+            print(f"  {i:>2}. [{m.status}] {m.id}")
+        return
+
+    models = normalize_models(fetch_models_raw(args.host, eff_port, engine), engine)
+    target = resolve_model(models, args.target)
+    if target.status not in {"unloaded", "cold"}:
+        print(f"Unloading {target.id}...")
+        unload_model(args.host, eff_port, engine, target.id, timeout=args.timeout)
+
+    print(f"Reloading {'radiance.yaml' if engine == 'radiance' else 'presets.ini'}...")
+    models_after = normalize_models(
+        fetch_models_raw(args.host, eff_port, engine, reload_config=True),
+        engine,
+    )
+    if not any(m.id == target.id for m in models_after):
+        die(f"model '{target.id}' is no longer listed after reload; check your config")
+
+    print(f"Loading {target.id}...")
+    final = load_model(
+        args.host,
+        eff_port,
+        engine,
+        target.id,
+        no_wait=args.no_wait,
+        timeout=args.timeout,
+    )
+    if final is not None:
+        print(f"Model {target.id}: {final}")
+
+
+def cmd_parallel(args: argparse.Namespace) -> None:
+    """Adjust client parallelism live (Radiance) or re-render configs."""
+    eff_port, engine = preflight_port_and_engine(args.host, args.port)
+    if engine == "radiance":
+        model_id: str | None = None
+        if args.model:
+            models = normalize_models(fetch_models_raw(args.host, eff_port, engine), engine)
+            model_id = resolve_model(models, args.model).id
+        res = set_radiance_parallel(args.host, eff_port, args.count, model_id=model_id)
+        scope = f"model '{model_id}'" if model_id else "fleet"
+        print(f"Updated Radiance live max-in-flight ({scope}): {res or args.count}")
+        return
+
+    # For llama.cpp (or when no server is running), re-render presets.ini & reload if reachable.
+    cfg = load_master_config(
+        args.config,
+        hf_cache_override=args.hf_cache,
+        preset_file_override=args.preset_file,
+        parallel_override=args.count,
+        hardware_override=getattr(args, "hardware_profile", None),
+    )
+    preset_path, _ = render_presets_ini(cfg, force=True, parallel_forced=True)
+    print(f"Rendered {preset_path} with parallel = {args.count}.")
+    if engine == "llama":
+        fetch_models_raw(args.host, eff_port, "llama", reload_config=True)
+        print("Reloaded presets.ini on running llama-server (reload active model for new slot count to take effect).")
+
+
+# ---------------------------------------------------------------------------
+# Config subcommands: init / render / scan / show
+# ---------------------------------------------------------------------------
+
+def cmd_config(args: argparse.Namespace) -> None:
+    action = args.config_action
+    if action == "scan":
+        _cmd_models_scan(args)
+        return
+
+    if action == "init":
+        dest = Path(args.config).expanduser().resolve()
+        if dest.exists() and not args.force:
+            die(f"config already exists: {dest} (pass --force to overwrite)")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        skeleton = (
+            importlib.resources.files("llama_handler.data")
+            .joinpath("models-config.example.yaml")
+            .read_text(encoding="utf-8")
+        )
+        dest.write_text(skeleton, encoding="utf-8")
+        print(f"Wrote skeleton master config to {dest}")
+        return
+
+    cfg = load_master_config(
+        args.config,
+        hf_cache_override=args.hf_cache,
+        preset_file_override=args.preset_file,
+        parallel_override=getattr(args, "parallel", None),
+        hardware_override=getattr(args, "hardware_profile", None),
+    )
+
+    if action == "show":
+        print(f"Master config:    {cfg.path}")
+        print(f"Hardware profile: {cfg.hardware.name} ({cfg.hardware.label})")
+        print(f"Parallelism:      {cfg.parallel}")
+        print(f"HF cache:         {cfg.hf_cache}")
+        print(f"presets.ini path: {cfg.presets_path}")
+        print(f"radiance.yaml:    {cfg.radiance_config_path}")
+        models = cfg.raw.get("models") or {}
+        print(f"Configured models ({len(models)}):")
+        for k, entry in models.items():
+            if not isinstance(entry, dict):
+                continue
+            engs = ",".join(entry.get("engines") or [])
+            enabled = "" if entry.get("enabled", True) else " [disabled]"
+            print(f"  - {k:<28} engines: {engs}{enabled}")
+        return
+
+    if action == "render":
+        which = args.engine
+        parallel_forced = getattr(args, "parallel", None) is not None
+        if which in {"all", "llama"}:
+            p, wrote = render_presets_ini(cfg, force=args.force, parallel_forced=parallel_forced)
+            note = "written" if wrote else "up-to-date (presets.ini newer than master YAML; use --force to overwrite)"
+            print(f"presets.ini:   {p} ({note})")
+        if which in {"all", "radiance"}:
+            api_key_env = DEFAULT_RADIANCE_API_KEY_ENV if get_radiance_api_key() else None
+            p, wrote = render_radiance_yaml(
+                cfg,
+                port=args.port,
+                lan=getattr(args, "lan", False),
+                api_key_env=api_key_env,
+                force=args.force,
+                parallel_forced=parallel_forced,
+            )
+            note = "written" if wrote else "up-to-date"
+            print(f"radiance.yaml: {p} ({note})")
+        return
+
+
+# ---------------------------------------------------------------------------
+# Argparse tree
+# ---------------------------------------------------------------------------
+
+def _common_parser(suppress_defaults: bool = False) -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(add_help=False)
+
+    def d(value: Any) -> Any:
+        return argparse.SUPPRESS if suppress_defaults else value
+
+    p.add_argument("--host", default=d(DEFAULT_HOST), help=f"Server API host (default: {DEFAULT_HOST})")
+    p.add_argument("--port", type=int, default=d(DEFAULT_PORT), help=f"Server API / container port (default: {DEFAULT_PORT})")
+    p.add_argument("--hf-cache", default=d(DEFAULT_HF_CACHE), help=f"Host Hugging Face cache directory (default: {DEFAULT_HF_CACHE})")
+    p.add_argument("--preset-file", default=d(DEFAULT_PRESET_REL), help=f"Preset filename inside HF cache (default: {DEFAULT_PRESET_REL})")
+    p.add_argument("--config", default=d(DEFAULT_CONFIG_PATH), help=f"Master models-config.yaml path (default: {DEFAULT_CONFIG_PATH})")
+    p.add_argument(
+        "--hardware-profile",
+        choices=["auto", *sorted(PROFILES.keys())],
+        default=d(None),
+        help="Override hardware profile (auto, r9700, strix-halo, generic)",
+    )
+    return p
+
+
+def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) -> None:
+    suffix = " when rebuilding" if is_update else ""
+    p.add_argument(
+        "--parallel",
+        "-P",
+        type=int,
+        default=None,
+        help=f"Client parallelism (llama `parallel` / Radiance `max-num-seqs`; default from hardware profile){suffix}",
+    )
+    p.add_argument("--models-max", type=int, default=1, help=f"llama.cpp max models loaded simultaneously (default: 1){suffix}")
+    p.add_argument("--memory-margin", type=int, default=None, help=f"llama.cpp --models-memory-margin in MiB{suffix}")
+    p.add_argument("--lan", action="store_true", help=f"Bind 0.0.0.0 instead of 127.0.0.1{suffix}")
+    p.add_argument(
+        "--allow-keyless-lan",
+        action="store_true",
+        help="Allow Radiance --lan without RADIANCE_API_KEY (trusted LAN only!)",
+    )
+    p.add_argument(
+        "--restart",
+        nargs="?",
+        const="unless-stopped",
+        default=None,
+        choices=["always", "on-failure", "no", "unless-stopped"],
+        help=f"podman restart policy (bare --restart implies unless-stopped){suffix}",
+    )
+    p.add_argument("--gpu", default=None, help="Radiance ROCR_VISIBLE_DEVICES card index (e.g. 0)")
+    p.add_argument(
+        "--seccomp",
+        default=None,
+        help="Radiance seccomp profile: unconfined, bundled, or absolute JSON path",
+    )
+    p.add_argument(
+        "--extra",
+        action="append",
+        default=[],
+        help=f"Extra engine CLI flag; spaces are split into separate args (repeatable){suffix}",
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Force-stop another running container even if it has active requests",
+    )
+    p.add_argument(
+        "--force-render",
+        action="store_true",
+        help="Regenerate presets.ini / radiance.yaml even if newer than master YAML",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = _common_parser(suppress_defaults=True)
+    parser = argparse.ArgumentParser(
+        prog="llama-handler",
+        description="Manage llama.cpp (ROCm/Vulkan) and Radiance containers and live model fleets.",
+        parents=[_common_parser()],
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_cap = sub.add_parser("capabilities", aliases=["caps", "help-all"], parents=[common], help="List all CLI capabilities")
+    p_cap.add_argument("target", nargs="?", help="Show full help for one command instead of the overview")
+    p_cap.set_defaults(func=cmd_capabilities)
+
+    p_hw = sub.add_parser("hardware", aliases=["hw"], parents=[common], help="Show detected AMD GPU profile (R9700 / Strix Halo)")
+    p_hw.add_argument("--json", action="store_true", help="Print hardware profile as JSON")
+    p_hw.set_defaults(func=cmd_hardware)
+
+    p_stat = sub.add_parser("status", parents=[common], help="Show all containers (llama-rocm, llama-vulkan, radiance) and live server status")
+    p_stat.set_defaults(func=cmd_status)
+
+    p_use = sub.add_parser(
+        "use",
+        aliases=["switch"],
+        parents=[common],
+        help="Switch to llama-rocm, llama-vulkan, or radiance (stops other engine if idle, creates if needed)",
+    )
+    p_use.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)")
+    p_use.add_argument("--replace", action="store_true", help="Recreate target container from scratch")
+    _add_create_flags(p_use)
+    p_use.set_defaults(func=cmd_use)
+
+    p_create = sub.add_parser("create", parents=[common], help="Create and start a llama-rocm, llama-vulkan, or radiance container")
+    p_create.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)")
+    p_create.add_argument("--replace", action="store_true", help="Remove existing target container before creating")
+    _add_create_flags(p_create)
+    p_create.set_defaults(func=cmd_create)
+
+    p_start = sub.add_parser("start", parents=[common], help="Start target container (stops other engine if idle; auto-creates if missing)")
+    p_start.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_start.add_argument("--no-create", dest="auto_create", action="store_false", help="Fail instead of creating if container does not exist")
+    _add_create_flags(p_start)
+    p_start.set_defaults(func=cmd_start)
+
+    p_stop = sub.add_parser("stop", parents=[common], help="Stop a running container (refuses if busy unless --force)")
+    p_stop.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_stop.add_argument("--force", action="store_true", help="Stop even if requests are in flight")
+    p_stop.set_defaults(func=cmd_stop)
+
+    p_restart = sub.add_parser("restart", parents=[common], help="Restart an existing container (refuses if busy unless --force)")
+    p_restart.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_restart.add_argument("--force", action="store_true", help="Restart even if requests are in flight")
+    p_restart.set_defaults(func=cmd_restart)
+
+    p_remove = sub.add_parser("remove", aliases=["rm"], parents=[common], help="Remove an existing container")
+    p_remove.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_remove.set_defaults(func=cmd_remove)
+
+    p_logs = sub.add_parser("logs", parents=[common], help="Show container logs (--follow to stream)")
+    p_logs.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_logs.add_argument("--tail", type=int, default=50, help="Number of recent lines to show (default: 50)")
+    p_logs.add_argument("--follow", "-f", action="store_true", help="Stream logs until interrupted")
+    p_logs.set_defaults(func=cmd_logs)
+
+    p_upd = sub.add_parser("update", parents=[common], help="Pull latest image and recreate target container")
+    p_upd.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_upd.add_argument("--reset-args", action="store_true", help="Rebuild from current flags/config instead of replaying saved CreateCommand")
+    _add_create_flags(p_upd, is_update=True)
+    p_upd.set_defaults(func=cmd_update)
+
+    p_models = sub.add_parser("models", aliases=["list", "ls"], parents=[common], help="List models on the active engine (or --scan HF cache)")
+    p_models.add_argument("--reload", action="store_true", help="Reload presets.ini / radiance.yaml before listing")
+    p_models.add_argument("--scan", action="store_true", help="Scan HF cache directory instead of querying live server")
+    p_models.add_argument("--json", action="store_true", help="Print raw JSON output")
+    p_models.set_defaults(func=cmd_models)
+
+    p_load = sub.add_parser("load", parents=[common], help="Load a model by number or ID on the active engine")
+    p_load.add_argument("target", help="Model number (from `models`) or exact model ID")
+    p_load.add_argument("--no-wait", action="store_true", help="Return immediately without waiting for load")
+    p_load.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
+    p_load.set_defaults(func=cmd_load)
+
+    p_unload = sub.add_parser("unload", parents=[common], help="Unload (or --park on Radiance) a model by number or ID")
+    p_unload.add_argument("target", help="Model number (from `models`) or exact model ID")
+    p_unload.add_argument("--park", action="store_true", help="Radiance only: park model in host RAM instead of full unload")
+    p_unload.add_argument("--no-wait", action="store_true", help="Return immediately without waiting")
+    p_unload.add_argument("--timeout", type=float, default=60.0, help="Wait timeout in seconds (default: 60)")
+    p_unload.set_defaults(func=cmd_unload)
+
+    p_reload = sub.add_parser(
+        "reload",
+        parents=[common],
+        help="Re-render & reload config on active engine, or cycle a specific model",
+    )
+    p_reload.add_argument("target", nargs="?", default=None, help="Optional model number or ID to unload + reload + load")
+    p_reload.add_argument("--no-wait", action="store_true", help="Return immediately after triggering load")
+    p_reload.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
+    p_reload.add_argument("--force-render", action="store_true", help="Force regeneration even if presets.ini is newer than YAML")
+    p_reload.set_defaults(func=cmd_reload)
+
+    p_par = sub.add_parser("parallel", parents=[common], help="Set client parallelism live (Radiance) or re-render presets.ini (llama.cpp)")
+    p_par.add_argument("count", type=int, help="Target concurrent client slots (e.g. 3 or 4)")
+    p_par.add_argument("model", nargs="?", default=None, help="Optional model ID/number (Radiance per-model cap)")
+    p_par.set_defaults(func=cmd_parallel)
+
+    p_cfg = sub.add_parser("config", parents=[common], help="Manage master models-config.yaml (init, render, scan, show)")
+    cfg_sub = p_cfg.add_subparsers(dest="config_action", required=True)
+
+    p_cfg_init = cfg_sub.add_parser("init", parents=[common], help="Create ~/.config/llama-handler/models-config.yaml from skeleton")
+    p_cfg_init.add_argument("--force", action="store_true", help="Overwrite existing config file")
+    p_cfg_init.set_defaults(func=cmd_config)
+
+    p_cfg_render = cfg_sub.add_parser("render", parents=[common], help="Render presets.ini and/or radiance.yaml from master YAML")
+    p_cfg_render.add_argument("--engine", choices=["all", "llama", "radiance"], default="all", help="Which config(s) to render (default: all)")
+    p_cfg_render.add_argument("--parallel", "-P", type=int, default=None, help="Override parallelism for this render")
+    p_cfg_render.add_argument("--lan", action="store_true", help="Render Radiance server.host as 0.0.0.0")
+    p_cfg_render.add_argument("--force", action="store_true", help="Overwrite even if target is newer than master YAML")
+    p_cfg_render.set_defaults(func=cmd_config)
+
+    p_cfg_scan = cfg_sub.add_parser("scan", parents=[common], help="Scan HF cache and show discovered models and compatible engines")
+    p_cfg_scan.add_argument("--json", action="store_true", help="Print scan results as JSON")
+    p_cfg_scan.set_defaults(func=cmd_config)
+
+    p_cfg_show = cfg_sub.add_parser("show", parents=[common], help="Show resolved master config paths, hardware profile, and models")
+    p_cfg_show.set_defaults(func=cmd_config)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        args.func(args)
+    except BrokenPipeError:
+        # Clean exit when output is piped to `head`, `less`, etc.
+        with contextlib.suppress(OSError):
+            sys.stdout.close()
+        os._exit(0)

@@ -1,0 +1,141 @@
+# =============================================================================
+# llama-handler master model & engine configuration (skeleton example)
+#
+# Copy to: ~/.config/llama-handler/models-config.yaml
+#   (or run: `llama-handler config init`)
+#
+# From this single file, `llama-handler` generates:
+#   - ~/.cache/huggingface/presets.ini          (via Jinja2, for llama-rocm / llama-vulkan)
+#   - ~/.config/llama-handler/generated/radiance.yaml (via Jinja2, for radiance)
+#
+# NOTE: presets.ini is only regenerated when this YAML file is newer than
+# presets.ini (or when `--force-render` / `--parallel` is passed).
+# =============================================================================
+
+version: 1
+
+hardware:
+  # Auto-detected from Linux sysfs/KFD:
+  #   - r9700       (AMD Radeon AI PRO R9700, gfx1201, 32 GiB discrete VRAM)
+  #   - strix-halo  (AMD Ryzen AI Max / Strix Halo, gfx1151, unified memory APU)
+  #   - generic     (fallback for other AMD GPUs)
+  profile: auto
+  # Default client parallelism applied to llama.cpp (`parallel`) and Radiance
+  # (`max-num-seqs`). Leave unset / null to use the hardware profile default
+  # (4 on R9700 and Strix Halo, 3 on generic).
+  parallel: 4
+
+paths:
+  # Host Hugging Face cache directory (mounted into containers)
+  hf_cache: ~/.cache/huggingface
+  # Output filename for llama.cpp presets (relative to hf_cache, or absolute)
+  presets_file: presets.ini
+  # Output path for generated Radiance fleet YAML
+  radiance_config: ~/.config/llama-handler/generated/radiance.yaml
+
+# Global defaults for llama.cpp (`[*]`) section in presets.ini
+llama:
+  defaults:
+    ctx-size: 65536
+    batch-size: 2048
+    ubatch-size: 512
+    cache-reuse: 256
+    no-mmproj: true
+    dedup-cache-models: 1
+  # Optional per-hardware overrides for global llama defaults:
+  profiles:
+    strix-halo:
+      # Unified memory APUs have plenty of RAM for larger default context
+      ctx-size: 131072
+
+# Global Radiance fleet settings (merged into generated radiance.yaml)
+radiance:
+  image: docker.io/stilldeadcode/radiance:latest
+  # Seccomp policy: `unconfined` (default), `bundled` (uses seccomp-radiance.json),
+  # or an absolute host path to a custom JSON profile.
+  seccomp: unconfined
+  # Optional ROCR_VISIBLE_DEVICES card index (omit or null for all cards)
+  gpu: 0
+  memory:
+    # Default headroom per card; overridden automatically on Strix Halo
+    gpu-headroom-mib: 768
+  profiles:
+    strix-halo:
+      gpu-headroom-mib: 4096
+  scheduler:
+    load-timeout: 600s
+    drain-timeout: 30s
+    swap-hold: 30s
+  defaults:
+    kv-cache-dtype: i8
+
+# =============================================================================
+# Installed models and the engines they can run on.
+#
+# Run `llama-handler config scan` (or `llama-handler models --scan`) to discover
+# GGUF, RAD, and HF checkpoint models already cached under hf_cache/hub/.
+#
+# Radiance `model:` path shorthands:
+#   - `hf:owner/repo:filename.rad` -> auto-resolves snapshot in hf_cache/hub/
+#   - `hf:owner/repo`              -> resolves single .rad or snapshot dir
+#   - `hf_hub:relative/path`       -> /models/relative/path
+#   - `/models/...`                -> passed verbatim
+# =============================================================================
+models:
+  qwen4-35b-a3b-gguf:
+    description: "Qwen4 35B-A3B MoE (GGUF) for llama.cpp ROCm / Vulkan"
+    engines: [llama-rocm, llama-vulkan]
+    llama:
+      preset_name: unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+      hf-repo: unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+      load-mode: mmap
+      lazy-mode: "on"
+      # On discrete 32 GiB R9700, keep 20B n-gram engram table off VRAM.
+      # Automatically stripped on Strix Halo unified memory!
+      override-tensor: per_layer_token_embd=CPU
+      n-gpu-layers: all
+      flash-attn: "on"
+      ctx-size: 262144
+      cache-type-k: q8_0
+      cache-type-v: q8_0
+      batch-size: 2048
+      ubatch-size: 512
+      spec-type: draft-mtp
+      spec-draft-n-max: 2
+      temp: 1.0
+      top-p: 0.95
+      top-k: 20
+      min-p: 0.0
+      presence-penalty: 0.0
+      repeat-penalty: 1.0
+      sleep-idle-seconds: 60
+      cache-reuse: 0
+      slot-prompt-similarity: 0.10
+
+  qwen4-35b-a3b-iq4r:
+    description: "Qwen4 35B-A3B IQ4R-V4 (.rad) for Radiance"
+    engines: [radiance]
+    radiance:
+      id: qwen4-35b-a3b-iq4r
+      model: hf:davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4:qwen4-35b-a3b-iq4r-v4.rad
+      tp: 1
+      kv-cache-dtype: i8
+      max-model-len: 200000
+      num-speculative-tokens: 2
+      prefix-cache-mib: 2048
+      checkpoint-slots: 32
+      # Profile-specific tweaks (optional):
+      profiles:
+        strix-halo:
+          placement: vram
+          prefix-cache-mib: null
+
+  # Example disabled / optional model template:
+  qwen3-0.6b-gguf:
+    description: "Small standalone GGUF model for quick tests"
+    engines: [llama-rocm, llama-vulkan]
+    enabled: true
+    llama:
+      preset_name: unsloth/Qwen3-0.6B-GGUF:Q4_K_M
+      hf-repo: unsloth/Qwen3-0.6B-GGUF:Q4_K_M
+      ctx-size: 16384
