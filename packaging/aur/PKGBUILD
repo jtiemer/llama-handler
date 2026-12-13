@@ -26,6 +26,7 @@ checkdepends=(
 )
 optdepends=(
   'python-huggingface-hub: download Hugging Face models into the shared HF cache'
+  'python-pyarrow: aggregate inference logs into Parquet performance metrics'
 )
 provides=("${_pkgname}")
 conflicts=("${_pkgname}")

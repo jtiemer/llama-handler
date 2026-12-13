@@ -17,6 +17,7 @@ from llama_handler.common import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_HF_CACHE,
     DEFAULT_HOST,
+    DEFAULT_METRICS_DIR,
     DEFAULT_PORT,
     DEFAULT_PRESET_REL,
     DEFAULT_RADIANCE_API_KEY_ENV,
@@ -62,6 +63,7 @@ from llama_handler.engines import (
 from llama_handler.hardware import PROFILES, detect_hardware, profile_as_dict
 from llama_handler.hf import start_hf_download
 from llama_handler.http_client import api_url
+from llama_handler.metrics import collect_metrics
 
 # ---------------------------------------------------------------------------
 # Helpers for loading / rendering config on demand
@@ -464,6 +466,56 @@ def cmd_logs(args: argparse.Namespace) -> None:
         run_cmd(cmd)
     except KeyboardInterrupt:
         sys.exit(130)
+
+
+def cmd_metrics(args: argparse.Namespace) -> None:
+    """Aggregate llama.cpp and Radiance container logs into Parquet performance metrics."""
+    targets = [resolve_target(args.target)] if args.target else None
+    cfg = _maybe_load_config(args, required=False)
+    hf_cache = Path(args.hf_cache).expanduser().resolve()
+    out_dir = Path(args.out).expanduser().resolve()
+    result = collect_metrics(
+        targets=targets,
+        metrics_dir=out_dir,
+        full=args.full,
+        master_config=cfg,
+        hf_cache=hf_cache,
+        hardware_override=getattr(args, "hardware_profile", None),
+    )
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "output_path": str(result.output_path) if result.output_path else None,
+                    "mode": "full" if result.full else "incremental",
+                    "collected_at_utc": result.collected_at_utc.isoformat(),
+                    "total_rows": result.total_rows,
+                    "request_rows": result.request_rows,
+                    "error_rows": result.error_rows,
+                    "per_target_counts": result.per_target_counts,
+                    "config_files": [str(p) for p in result.config_files],
+                },
+                indent=2,
+            )
+        )
+        return
+
+    if result.output_path is None:
+        scope = ", ".join(result.per_target_counts.keys()) or "none"
+        print(f"No new completed requests or errors found (checked targets: {scope}).")
+        return
+
+    mode_label = "full dump" if result.full else "incremental"
+    print(
+        f"Wrote {result.total_rows} rows ({result.request_rows} requests, {result.error_rows} errors) [{mode_label}]:"
+    )
+    print(f"  Parquet: {result.output_path}")
+    for t, count in result.per_target_counts.items():
+        if count:
+            print(f"  {t:<13}: {count} rows")
+    for cfg_path in result.config_files:
+        print(f"  Config:  {cfg_path}")
 
 
 def _ignored_update_replay_flags(args: argparse.Namespace) -> list[str]:
@@ -1038,6 +1090,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_logs.add_argument("--tail", type=int, default=50, help="Number of recent lines to show (default: 50)")
     p_logs.add_argument("--follow", "-f", action="store_true", help="Stream logs until interrupted")
     p_logs.set_defaults(func=cmd_logs)
+
+    p_metrics = sub.add_parser(
+        "metrics",
+        parents=[common],
+        help="Aggregate llama.cpp and Radiance container logs into Parquet performance metrics",
+    )
+    p_metrics.add_argument(
+        "target",
+        nargs="?",
+        choices=ALL_TARGET_CHOICES,
+        default=None,
+        help="Optional single target to collect (default: all existing managed containers)",
+    )
+    p_metrics.add_argument(
+        "--out",
+        default=DEFAULT_METRICS_DIR,
+        help=f"Output directory for Parquet files & config snapshots (default: {DEFAULT_METRICS_DIR})",
+    )
+    p_metrics.add_argument(
+        "--full",
+        action="store_true",
+        help="Write a full dump from earliest logs to now (`inference_metrics_full_<UTC>.parquet`, excluded from incremental watermarks)",
+    )
+    p_metrics.add_argument("--json", action="store_true", help="Print collection summary as JSON")
+    p_metrics.set_defaults(func=cmd_metrics)
 
     p_upd = sub.add_parser("update", parents=[common], help="Pull latest image and recreate target container")
     p_upd.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")

@@ -33,4 +33,6 @@ Status 2026-12-06 review findings (F1–F13, archived verbatim in
 
 ## Next — tracked as GitHub issues
 
-- [ ] Aggregate llama.cpp logs into parquet performance metrics (#14)
+- [x] Aggregate llama.cpp and Radiance logs into consolidated Parquet performance metrics (#14)
+- [ ] Configurable desktop VRAM headroom & system RAM reserves with first-run setup prompt (#29)
+- [ ] Mitigate port `TIME_WAIT` bind race on fast engine switching & review health-gate timeout (#30)
