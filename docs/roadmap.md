@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **`v0.2.2`**.
+Current release: **`v0.2.1`**.
 Detailed release history: [CHANGELOG.md](../CHANGELOG.md).
 
 ## Current Status
@@ -28,13 +28,11 @@ Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware
 
 ## Shipped Milestones
 
-### `v0.2.2` (2026-12-14)
-- [x] Context-ceiling compaction protection (auto-compaction re-enable + manual RPC `compact`), accurate `incomplete` status, working-directory workspaces (`./benchmark/<STAMP>/`), and interactive cleanup prompt on success.
-
 ### `v0.2.1` (2026-12-14)
 - [x] Benchmark `--thinking` flag (default `high`) and fail-fast on engine-error turns.
 - [x] Benchmark `--resume <dir|latest>` / `BENCH_RESUME` and `--resume-fresh-session` (skips completed tests, preserves workspaces/worktrees, repairs dangling `pi` session `toolCall`s, recovers original metrics `start_utc`).
 - [x] Structured benchmark progress logging in `harness.log` / stdout (subagent role/task start & stop with verdicts/usage, `TASKS.md` diffs, key file updates, git commits) and post-subagent `TASKS.md` update reminders (`PI_BENCH_REMIND_TASKS=1`).
+- [x] Context-ceiling compaction protection (auto-compaction re-enable + manual RPC `compact`), accurate `incomplete` status, working-directory workspaces (`./benchmark/<STAMP>/`), and interactive cleanup prompt on success.
 - [x] Documentation refresh & removal of obsolete pre-v0.1 `docs/findings.md`.
 
 ### `v0.2.0` (2026-12-13)
