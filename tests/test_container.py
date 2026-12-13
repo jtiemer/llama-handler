@@ -276,3 +276,56 @@ def test_probe_tcp_port_and_wait_for_port_free(monkeypatch, capsys):
         container.wait_for_port_free("127.0.0.1", 8080, in_use_timeout=0.03, poll_interval=0.01)
     assert exc.value.code == 1
     assert "already in use" in capsys.readouterr().err
+
+
+def test_host_ports_preflight_fallback_and_shlex_extra(tmp_path: Path, monkeypatch):
+    # NAT port extraction + Radiance --network host label fallback
+    assert container.host_ports_from_info(
+        {"NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "9090"}]}}}
+    ) == [9090]
+    assert container.host_ports_from_info({"Config": {"Labels": {"llama-handler.port": "8123"}}}) == [8123]
+    assert container.host_ports_from_info({}) == []
+
+    # Preflight falls back to running container's published port when configured port is unreachable
+    monkeypatch.setattr(
+        container,
+        "detect_live_engine",
+        lambda host, port: "llama" if port == 9090 else None,
+    )
+    monkeypatch.setattr(
+        container,
+        "find_running_targets",
+        lambda exclude=None: [
+            ("llama-vulkan", {"NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "9090"}]}}})
+        ],
+    )
+    assert container.preflight_port_and_engine("127.0.0.1", 8080) == (9090, "llama")
+
+    # --extra with spaces splits cleanly via shlex.split and loopback vs --lan binding
+    cmd_loop = container.build_llama_create_cmd(
+        "llama-vulkan",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=None,
+        extra_args=["--ctx-size 4096", "--threads 8"],
+        lan=False,
+        runtime="podman",
+    )
+    assert "127.0.0.1:8080:8080" in cmd_loop
+    assert cmd_loop[-4:] == ["--ctx-size", "4096", "--threads", "8"]
+
+    cmd_lan = container.build_llama_create_cmd(
+        "llama-vulkan",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=None,
+        extra_args=[],
+        lan=True,
+        runtime="podman",
+    )
+    assert "8080:8080" in cmd_lan
+    assert "127.0.0.1:8080:8080" not in cmd_lan

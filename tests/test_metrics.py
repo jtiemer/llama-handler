@@ -600,3 +600,87 @@ def test_collect_metrics_consolidated_incremental_and_full_dump(tmp_path: Path) 
         res4 = collect_metrics(metrics_dir=tmp_path, now_utc=t_run4)
         assert res4.output_path is not None
         assert res4.total_rows == 11  # all 10 original + chatcmpl-ddd
+
+
+def test_overlaps_touching_endpoints_and_three_way_concurrency() -> None:
+    now = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+    t = lambda s: datetime(2026, 12, 13, 18, 0, s, tzinfo=timezone.utc)  # noqa: E731
+
+    # Back-to-back touching endpoints [0..5] and [5..10] MUST NOT count as parallel
+    back_to_back = [
+        MetricRecord(
+            record_type="request",
+            request_id="r1",
+            collected_at_utc=now,
+            started_at_utc=t(0),
+            stopped_at_utc=t(5),
+        ),
+        MetricRecord(
+            record_type="request",
+            request_id="r2",
+            collected_at_utc=now,
+            started_at_utc=t(5),
+            stopped_at_utc=t(10),
+        ),
+    ]
+    compute_request_overlaps(back_to_back)
+    assert all(r.parallel_active is False and r.concurrent_requests_max == 1 for r in back_to_back)
+
+    # 3-way overlap: r1=[0..10], r2=[2..8], r3=[4..6] -> peak 3 on all three
+    triple = [
+        MetricRecord(
+            record_type="request",
+            request_id="a",
+            collected_at_utc=now,
+            started_at_utc=t(0),
+            stopped_at_utc=t(10),
+        ),
+        MetricRecord(
+            record_type="request",
+            request_id="b",
+            collected_at_utc=now,
+            started_at_utc=t(2),
+            stopped_at_utc=t(8),
+        ),
+        MetricRecord(
+            record_type="request",
+            request_id="c",
+            collected_at_utc=now,
+            started_at_utc=t(4),
+            stopped_at_utc=t(6),
+        ),
+    ]
+    compute_request_overlaps(triple)
+    assert [r.concurrent_requests_max for r in triple] == [3, 3, 3]
+    assert triple[0].overlapping_request_ids == "b,c"
+
+
+def test_radiance_completions_spec_off_and_corrupt_parquet_resilience(tmp_path: Path, capsys) -> None:
+    from llama_handler.metrics import scan_existing_watermarks
+
+    now = datetime(2026, 12, 13, 19, 0, 0, tzinfo=timezone.utc)
+    logs = [
+        "2026-12-13T18:00:00.000000000+01:00 I model plain-m: loading on card(s) 0",
+        "2026-12-13T18:00:01.000000000+01:00 I speculation: off -- this container carries no draft head",
+        "2026-12-13T18:00:02.000000000+01:00 I req cmpl-1 completions from 127.0.0.1:50000 model=plain-m prompts=1 prompt=12 tok n=1 max_tokens=16",
+        "2026-12-13T18:00:02.500000000+01:00 I req cmpl-1 done from 127.0.0.1:50000 finish=stop prompt=12 (cache 0) gen=0 ttft=- 0.50s",
+    ]
+    recs = parse_radiance_logs(
+        logs,
+        meta=_sample_meta("radiance"),
+        collected_at_utc=now,
+        hardware=PROFILES["r9700"],
+        cpu=_sample_cpu(),
+    )
+    assert len(recs) == 1
+    assert recs[0].request_kind == "completions"
+    assert recs[0].draft_mechanism == "none"
+    assert recs[0].draft_n_max == 0
+    assert recs[0].ttft_ms is None
+    assert recs[0].eval_tps is None
+
+    pytest.importorskip("pyarrow.parquet")
+    (tmp_path / "inference_metrics_20261213T000000Z.parquet").write_bytes(b"not-a-parquet")
+    wms, seen = scan_existing_watermarks(tmp_path)
+    assert wms == {} and seen == set()
+    assert "skipping unreadable parquet file" in capsys.readouterr().err
