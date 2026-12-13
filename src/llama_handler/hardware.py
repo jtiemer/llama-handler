@@ -212,14 +212,8 @@ def detect_hardware(
         )
 
     # Auto-detect: prefer discrete R9700 if present alongside an iGPU, else Strix Halo.
-    is_r9700 = (
-        "1002:7551" in pci_ids
-        or ("gfx1201" in gfx_targets and (vram_mib or 0) >= 30000)
-    )
-    is_strix_halo = (
-        any(g.startswith("gfx115") for g in gfx_targets)
-        or "1002:1586" in pci_ids
-    )
+    is_r9700 = "1002:7551" in pci_ids or ("gfx1201" in gfx_targets and (vram_mib or 0) >= 30000)
+    is_strix_halo = any(g.startswith("gfx115") for g in gfx_targets) or "1002:1586" in pci_ids
 
     if is_r9700:
         base = PROFILES["r9700"]

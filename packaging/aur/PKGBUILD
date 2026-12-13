@@ -1,4 +1,5 @@
 # Maintainer: jtiemer <https://github.com/jtiemer/llama-handler>
+# shellcheck shell=bash disable=SC2034,SC2154,SC2164
 pkgname=llama-handler-git
 _pkgname=llama-handler
 pkgver=0.1.0.r0.g0000000

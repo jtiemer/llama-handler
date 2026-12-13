@@ -93,6 +93,7 @@ def wait_for_server(
 # Normalized model listing / resolution
 # ---------------------------------------------------------------------------
 
+
 def fetch_models_raw(
     host: str,
     port: int,
@@ -178,6 +179,7 @@ def resolve_model(models: list[ModelInfo], selector: str) -> ModelInfo:
 # Idle / active-request detection (used before auto-switching engines)
 # ---------------------------------------------------------------------------
 
+
 def check_engine_busy(
     host: str,
     port: int,
@@ -252,6 +254,7 @@ def check_engine_busy(
 # ---------------------------------------------------------------------------
 # Model lifecycle operations (unified across llama.cpp & Radiance)
 # ---------------------------------------------------------------------------
+
 
 def wait_for_status(
     host: str,
@@ -328,7 +331,9 @@ def unload_model(
         encoded = urllib.parse.quote(model_id, safe="")
         action = "park" if park else "unload"
         desired = {"parked"} if park else {"cold"}
-        api_request(host, port, "POST", f"/admin/models/{encoded}/{action}", timeout=max(timeout, 60.0), api_key=key)
+        api_request(
+            host, port, "POST", f"/admin/models/{encoded}/{action}", timeout=max(timeout, 60.0), api_key=key
+        )
         if no_wait:
             return None
         return wait_for_status(host, port, engine, model_id, desired, timeout=timeout, api_key=key)

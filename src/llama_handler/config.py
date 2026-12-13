@@ -59,15 +59,11 @@ def _format_ini_value(value: Any) -> str:
 def _load_template(name: str) -> jinja2.Template:
     env = jinja2.Environment(
         keep_trailing_newline=True,
-        autoescape=False,
+        autoescape=False,  # noqa: S701 - renders INI/YAML config, not HTML
         trim_blocks=False,
         lstrip_blocks=False,
     )
-    text = (
-        importlib.resources.files("llama_handler.templates")
-        .joinpath(name)
-        .read_text(encoding="utf-8")
-    )
+    text = importlib.resources.files("llama_handler.templates").joinpath(name).read_text(encoding="utf-8")
     return env.from_string(text)
 
 
@@ -121,11 +117,9 @@ def load_master_config(
         parallel = hw.default_parallel
 
     paths_section = raw.get("paths") or {}
-    hf_cache = Path(
-        hf_cache_override
-        or paths_section.get("hf_cache")
-        or DEFAULT_HF_CACHE
-    ).expanduser().resolve()
+    hf_cache = (
+        Path(hf_cache_override or paths_section.get("hf_cache") or DEFAULT_HF_CACHE).expanduser().resolve()
+    )
 
     preset_rel = preset_file_override or paths_section.get("presets_file") or DEFAULT_PRESET_REL
     presets_path = Path(preset_rel)
@@ -180,9 +174,7 @@ def build_presets_context(cfg: MasterConfig) -> dict[str, Any]:
     """Assemble template context for `presets.ini.j2`."""
     llama_cfg = cfg.raw.get("llama") or {}
     raw_defaults = dict(llama_cfg.get("defaults") or {})
-    raw_defaults = _merge_profile_overrides(
-        raw_defaults, llama_cfg.get("profiles"), cfg.hardware.name
-    )
+    raw_defaults = _merge_profile_overrides(raw_defaults, llama_cfg.get("profiles"), cfg.hardware.name)
     # Apply effective client parallelism as global default (model entries may override
     # unless CLI --parallel was explicitly forced — handled via cfg.parallel).
     raw_defaults["parallel"] = cfg.parallel
@@ -208,9 +200,7 @@ def build_presets_context(cfg: MasterConfig) -> dict[str, Any]:
 
         section_name = str(llama_block.get("preset_name") or llama_block.get("hf-repo") or model_key)
         opts = {
-            k: v
-            for k, v in llama_block.items()
-            if k not in {"preset_name", "profiles"} and v is not None
+            k: v for k, v in llama_block.items() if k not in {"preset_name", "profiles"} and v is not None
         }
         opts = _merge_profile_overrides(opts, llama_block.get("profiles"), cfg.hardware.name)
 
@@ -292,10 +282,10 @@ def resolve_hf_model_path(hf_cache: Path, relative_or_repo: str) -> str:
     if relative_or_repo.startswith("/models/"):
         return relative_or_repo
     if relative_or_repo.startswith("hf_hub:"):
-        rel = relative_or_repo[len("hf_hub:"):].lstrip("/")
+        rel = relative_or_repo[len("hf_hub:") :].lstrip("/")
         return f"/models/{rel}"
     if relative_or_repo.startswith("hf:"):
-        rest = relative_or_repo[len("hf:"):]
+        rest = relative_or_repo[len("hf:") :]
         if ":" in rest:
             repo_id, subfile = rest.split(":", 1)
         else:
@@ -352,7 +342,7 @@ def build_radiance_doc(
     server: dict[str, Any] = dict(rad_cfg.get("server") or {})
     # Radiance runs with --network host so loopback operator checks see the
     # real client socket; bind 127.0.0.1 by default and 0.0.0.0 only on --lan.
-    server["host"] = "0.0.0.0" if lan else "127.0.0.1"
+    server["host"] = "0.0.0.0" if lan else "127.0.0.1"  # noqa: S104 - explicit --lan opt-in
     server["port"] = int(port)
 
     # API key: keyless on loopback unless RADIANCE_API_KEY is explicitly set;
@@ -399,11 +389,7 @@ def build_radiance_doc(
         if engines and "radiance" not in engines:
             continue
 
-        m_opts = {
-            k: v
-            for k, v in rad_block.items()
-            if k not in {"id", "profiles"} and v is not None
-        }
+        m_opts = {k: v for k, v in rad_block.items() if k not in {"id", "profiles"} and v is not None}
         m_opts = _merge_profile_overrides(m_opts, rad_block.get("profiles"), cfg.hardware.name)
 
         rad_id = str(rad_block.get("id") or model_key)
@@ -493,7 +479,7 @@ def scan_hf_cache(hf_cache: Path) -> list[ScannedModel]:
     for model_dir in sorted(hub_dir.glob("models--*")):
         if not model_dir.is_dir():
             continue
-        raw_name = model_dir.name[len("models--"):]
+        raw_name = model_dir.name[len("models--") :]
         parts = raw_name.split("--", 1)
         repo_id = f"{parts[0]}/{parts[1]}" if len(parts) == 2 else raw_name
 
@@ -502,10 +488,7 @@ def scan_hf_cache(hf_cache: Path) -> list[ScannedModel]:
             continue
 
         rad_files = sorted(snap.rglob("*.rad"))
-        gguf_files = [
-            f for f in sorted(snap.rglob("*.gguf"))
-            if "mmproj" not in f.name.lower()
-        ]
+        gguf_files = [f for f in sorted(snap.rglob("*.gguf")) if "mmproj" not in f.name.lower()]
         safetensors = sorted(snap.rglob("*.safetensors"))
         has_config_json = (snap / "config.json").is_file()
 

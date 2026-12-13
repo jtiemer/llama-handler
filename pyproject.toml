@@ -28,6 +28,7 @@ llama-handler = "llama_handler.cli:main"
 dev = [
     "pytest>=8.0",
     "ruff>=0.8",
+    "ty",
 ]
 
 [tool.ruff]
@@ -36,9 +37,12 @@ target-version = "py310"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
-ignore = ["E501"]
+select = ["E", "F", "I", "UP", "B", "SIM", "S"]
+# S603/S607: podman CLI invocations use list argv (shell=False) by design.
+ignore = ["E501", "S603", "S607"]
 
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S108"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/llama_handler"]
 [tool.pytest.ini_options]

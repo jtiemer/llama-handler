@@ -213,7 +213,7 @@ def build_llama_create_cmd(
             "--models-preset",
             f"/root/.cache/huggingface/{preset_file}",
             "--host",
-            "0.0.0.0",
+            "0.0.0.0",  # noqa: S104 - container-internal bind; host port is 127.0.0.1 unless --lan
         ]
     )
     if lan:
