@@ -27,13 +27,16 @@ from urllib.parse import urlparse
 
 from llama_handler.common import TARGETS, die
 from llama_handler.container import container_info
-from llama_handler.engines import detect_live_engine
+from llama_handler.engines import detect_live_engine, get_radiance_api_key
 
 from .config import BenchmarkOptions, ConfigSet
 from .prompts import AGENT_DEFS
 
 #: Tool allowlist for the benchmark agent (pi builtin tool names).
 BENCH_TOOLS: list[str] = ["read", "bash", "edit", "write", "grep", "find", "ls"]
+
+#: Read-only tool allowlist for the fresh-context referee agent.
+READ_ONLY_TOOLS: list[str] = ["read", "grep", "find", "ls", "bash"]
 
 #: Fallback context window when neither engine exposes `/props` n_ctx.
 FALLBACK_CONTEXT_WINDOW = 200_000
@@ -54,59 +57,74 @@ class EngineInfo:
     base_url: str
 
 
-def _get_json(url: str, timeout: float) -> Any:
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})  # noqa: S310
+def _get_json(url: str, timeout: float, *, api_key: str | None = None) -> Any:
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, headers=headers)  # noqa: S310
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _is_container_running(container_name: str) -> bool:
+    info = container_info(container_name)
+    return bool(info and info.get("State", {}).get("Running"))
 
 
 def detect_engine(base_url: str, *, timeout: float = 30.0) -> EngineInfo:
     """Probe the local engine: signature, served model id, context window, container."""
     parsed = urlparse(base_url if "://" in base_url else f"http://{base_url}")
     host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or 80
-    base = f"{parsed.scheme}://{host}:{port}" if parsed.scheme else f"http://{host}:{port}"
+    scheme = parsed.scheme or "http"
+    port = parsed.port or (443 if scheme == "https" else 80)
+    base = f"{scheme}://{host}:{port}"
+    api_key = get_radiance_api_key()
 
-    sig = detect_live_engine(host, port)
+    sig = detect_live_engine(host, port, api_key=api_key)
     if sig is None:
         die(
             f"no engine responding at {base} (checked /admin/fleet, /v1/models, /health).\n"
-            "Hint: start the engine first (e.g. `llama-handler up radiance`)."
+            "Hint: start the engine first (e.g. `llama-handler use radiance`)."
         )
 
-    models_resp = _get_json(f"{base}/v1/models", timeout)
-    ids = [
-        m.get("id")
-        for m in (models_resp.get("data") or [])
-        if isinstance(m, dict) and isinstance(m.get("id"), str) and m.get("id")
+    try:
+        models_resp = _get_json(f"{base}/v1/models", timeout, api_key=api_key)
+    except (OSError, ValueError) as exc:
+        die(f"failed to query {base}/v1/models: {exc}")
+    data = models_resp.get("data") if isinstance(models_resp, dict) else None
+    models_list = [
+        m for m in (data or []) if isinstance(m, dict) and isinstance(m.get("id"), str) and m.get("id")
     ]
-    if not ids:
+    if not models_list:
         die(f"GET {base}/v1/models returned no models")
-    model_id = ids[0]
+    model_id = str(models_list[0]["id"])
 
     context_window = FALLBACK_CONTEXT_WINDOW
+    found_ctx = False
     try:
-        props = _get_json(f"{base}/props", timeout)
-        n_ctx = (props.get("default_generation_settings") or {}).get("n_ctx")
-        if isinstance(n_ctx, int) and n_ctx > 0:
+        props = _get_json(f"{base}/props", timeout, api_key=api_key)
+        n_ctx = (
+            (props.get("default_generation_settings") or {}).get("n_ctx") if isinstance(props, dict) else None
+        )
+        if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and n_ctx > 0:
             context_window = n_ctx
+            found_ctx = True
     except (OSError, ValueError):
         pass  # engine without /props: fall back
 
+    if not found_ctx:
+        for key in ("max_model_len", "context_length", "n_ctx"):
+            val = models_list[0].get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                context_window = val
+                break
+
     target: str | None = None
-    if sig == "radiance":
-        candidate = "radiance"
-    else:
-        candidate = next(
-            (
-                t
-                for t in ("llama-rocm", "llama-vulkan")
-                if container_info(TARGETS[t]["container"]) is not None
-            ),
-            None,
-        )
-    if candidate is not None and container_info(TARGETS[candidate]["container"]) is not None:
-        target = candidate
+    candidates = ("radiance",) if sig == "radiance" else ("llama-rocm", "llama-vulkan")
+    for candidate in candidates:
+        if _is_container_running(TARGETS[candidate]["container"]):
+            target = candidate
+            break
 
     return EngineInfo(
         engine=sig,
@@ -139,13 +157,15 @@ def setup_agent_dir(
     provider_base = base_url.rstrip("/")
     if not provider_base.endswith("/v1"):
         provider_base += "/v1"
+    api_key = get_radiance_api_key()
+    max_tokens = min(16_384, max(1, context_window))
     models_json = {
         "providers": {
             "bench": {
                 "name": "llama-handler benchmark (local engine)",
                 "baseUrl": provider_base,
                 "api": "openai-completions",
-                "apiKey": "not-required",
+                "apiKey": api_key or "not-required",
                 "compat": {"supportsUsageInStreaming": True},
                 "models": [
                     {
@@ -154,14 +174,17 @@ def setup_agent_dir(
                         "reasoning": True,
                         "input": ["text"],
                         "contextWindow": context_window,
-                        "maxTokens": 16_384,
+                        "maxTokens": max_tokens,
                         "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0},
                     }
                 ],
             }
         }
     }
-    (agent_dir / "models.json").write_text(json.dumps(models_json, indent=2) + "\n", encoding="utf-8")
+    models_path = agent_dir / "models.json"
+    models_path.write_text(json.dumps(models_json, indent=2) + "\n", encoding="utf-8")
+    if api_key:
+        models_path.chmod(0o600)
 
     settings_json = {"defaultTools": BENCH_TOOLS}
     (agent_dir / "settings.json").write_text(json.dumps(settings_json, indent=2) + "\n", encoding="utf-8")
@@ -197,10 +220,11 @@ def build_pi_cmd(
     run_name: str,
     model_id: str,
     stub_pi_path: Path | None = None,
+    tools: list[str] | None = None,
 ) -> list[str]:
     if stub_pi_path is not None:
         return [sys.executable, str(stub_pi_path)]
-    return [
+    cmd = [
         opts.pi_bin,
         "--agent-dir",
         str(agent_dir),
@@ -218,6 +242,9 @@ def build_pi_cmd(
         "--no-mcp",
         "--offline",
     ]
+    if tools:
+        cmd.extend(["--tools", ",".join(tools)])
+    return cmd
 
 
 # ---------------------------------------------------------------------------
@@ -277,7 +304,6 @@ class PiRpcClient:
             stderr=self._stderr_fh,
             cwd=str(self._cwd),
             env=self._env,
-            bufsize=0,
         )
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
@@ -298,6 +324,9 @@ class PiRpcClient:
                     self._proc.kill()
                     self._proc.wait(timeout=5)
         finally:
+            if self._reader is not None:
+                self._reader.join(timeout=5)
+                self._reader = None
             if self._stderr_fh is not None:
                 self._stderr_fh.close()
                 self._stderr_fh = None
@@ -305,26 +334,21 @@ class PiRpcClient:
 
     def _read_loop(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
-        buf = b""
-        with self._transcript.open("a", encoding="utf-8") as tf:
-            while True:
-                chunk = self._proc.stdout.read(1)
-                if not chunk:
-                    break
-                buf += chunk
-                if not buf.endswith(b"\n"):
-                    continue
-                line = buf[:-1]
-                buf = b""
-                if not line.strip():
-                    continue
-                tf.write(line.decode("utf-8", errors="replace") + "\n")
-                tf.flush()
-                try:
-                    self._events.put(json.loads(line.decode("utf-8")))
-                except (ValueError, UnicodeDecodeError):
-                    self._events.put({"type": "_unparsed", "line": line.decode("utf-8", errors="replace")})
-        self._events.put(None)  # EOF sentinel
+        try:
+            with self._transcript.open("a", encoding="utf-8") as tf:
+                for raw_line in self._proc.stdout:
+                    line = raw_line.rstrip(b"\r\n")
+                    if not line.strip():
+                        continue
+                    text = line.decode("utf-8", errors="replace")
+                    tf.write(text + "\n")
+                    tf.flush()
+                    try:
+                        self._events.put(json.loads(line.decode("utf-8")))
+                    except (ValueError, UnicodeDecodeError):
+                        self._events.put({"type": "_unparsed", "line": text})
+        finally:
+            self._events.put(None)  # EOF sentinel
 
     # -- primitives ----------------------------------------------------------
 
@@ -398,11 +422,77 @@ class PiRpcClient:
 
     # -- turn driving ---------------------------------------------------------
 
+    def _record_turn_event(self, obj: dict[str, Any], result: TurnResult) -> None:
+        result.events += 1
+        self._log_event(obj)
+        etype = obj.get("type")
+        if etype == "agent_settled":
+            result.settled = True
+            result.aborted = bool(obj.get("aborted"))
+        elif etype == "auto_retry_end" and obj.get("success") is False:
+            result.errors.append("auto-retry gave up (model API failure)")
+        elif etype == "extension_error":
+            result.errors.append(f"extension error: {obj.get('error') or obj.get('message') or obj}")
+
     def send_prompt(self, message: str, *, timeout: float | None = None) -> TurnResult:
-        """Send a prompt, then wait for the turn to settle (agent_settled)."""
+        """Send a prompt, then wait for both prompt ack and turn settlement (`agent_settled`).
+
+        Handles events arriving before or interleaved with the `prompt` response so
+        `agent_settled` and error events are never dropped.
+        """
         timeout = timeout if timeout is not None else self._turn_timeout_s
-        self.command("prompt", timeout=min(timeout, 120.0), message=message)
-        return self.wait_for_settled(timeout)
+        ack_timeout = min(timeout, 120.0)
+        rid = self._next_id()
+        self._send({"id": rid, "type": "prompt", "message": message})
+
+        now = time.monotonic()
+        ack_deadline = now + ack_timeout
+        turn_deadline = now + timeout
+        acked = False
+        result = TurnResult()
+
+        while True:
+            now = time.monotonic()
+            if not acked and now >= ack_deadline:
+                if result.settled:
+                    return result
+                raise PiRpcError(f"RPC command 'prompt' timed out after {ack_timeout}s")
+            remaining = turn_deadline - now
+            if remaining <= 0:
+                if result.settled:
+                    return result
+                result.errors.append(f"turn did not settle within {timeout}s")
+                return result
+            wait_limit = remaining if acked else min(remaining, ack_deadline - now)
+            try:
+                obj = self._events.get(timeout=min(max(wait_limit, 0.001), 1.0))
+            except queue.Empty:
+                if self._proc is not None and self._proc.poll() is not None and self._events.empty():
+                    if not acked and not result.settled:
+                        raise PiRpcError(
+                            f"pi process exited (rc={self._proc.returncode}); see {self._stderr_log}"
+                        ) from None
+                    result.errors.append(
+                        f"pi process exited (rc={self._proc.returncode}) before agent_settled"
+                    )
+                    return result
+                continue
+            if obj is None:
+                if not acked and not result.settled:
+                    raise PiRpcError(f"pi closed stdout; see {self._stderr_log} and {self._transcript}")
+                if not result.settled:
+                    result.errors.append("pi closed stdout before agent_settled")
+                return result
+            if obj.get("type") == "response" and obj.get("id") == rid:
+                if obj.get("success") is False:
+                    raise PiRpcError(f"RPC command 'prompt' failed: {obj.get('error') or obj.get('data')}")
+                acked = True
+                if result.settled:
+                    return result
+                continue
+            self._record_turn_event(obj, result)
+            if result.settled and acked:
+                return result
 
     def wait_for_settled(self, timeout: float) -> TurnResult:
         result = TurnResult()
@@ -424,17 +514,9 @@ class PiRpcClient:
             if obj is None:
                 result.errors.append("pi closed stdout before agent_settled")
                 return result
-            result.events += 1
-            self._log_event(obj)
-            etype = obj.get("type")
-            if etype == "agent_settled":
-                result.settled = True
-                result.aborted = bool(obj.get("aborted"))
+            self._record_turn_event(obj, result)
+            if result.settled:
                 return result
-            if etype == "auto_retry_end" and obj.get("success") is False:
-                result.errors.append("auto-retry gave up (model API failure)")
-            elif etype == "extension_error":
-                result.errors.append(f"extension error: {obj.get('error') or obj.get('message') or obj}")
 
     def get_context_tokens(self, *, timeout: float = 60.0) -> int | None:
         """Authoritative context size via get_session_stats (None when unavailable)."""
@@ -445,10 +527,20 @@ class PiRpcClient:
         data = resp.get("data") or {}
         usage = data.get("contextUsage") or {}
         tokens = usage.get("tokens")
-        if isinstance(tokens, int):
+        if isinstance(tokens, int) and not isinstance(tokens, bool):
             self._last_context_tokens = tokens
             return tokens
         return self._last_context_tokens
+
+    def get_last_assistant_text(self, *, timeout: float = 60.0) -> str | None:
+        """Fetch the last assistant message text via RPC (None when unavailable)."""
+        try:
+            resp = self.command("get_last_assistant_text", timeout=timeout)
+        except PiRpcError:
+            return None
+        data = resp.get("data") or {}
+        text = data.get("text")
+        return text if isinstance(text, str) else None
 
     def set_auto_compaction(self, enabled: bool) -> None:
         # The benchmark WANTS context growth past 150k; compaction would

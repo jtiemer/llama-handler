@@ -41,11 +41,10 @@ PANDOC_ARGS: list[str] = [
 #: against `benchheading` defined here.
 PREAMBLE_TEX = r"""\usepackage{xcolor}
 \definecolor{benchheading}{HTML}{1A3E6F}
-\usepackage[headsepline]{scrlayer-scrpage}
+\usepackage[headsepline,automark]{scrlayer-scrpage}
 \clearpairofpagestyles
 \ihead{\headmark}
-\ohead{\pagemark}
-\cfoot{\pagemark}
+\cfoot*{\pagemark}
 \setheadsepline{0.4pt}
 \usepackage{microtype}
 \addtokomafont{disposition}{\color{benchheading}}

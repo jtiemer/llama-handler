@@ -42,7 +42,13 @@ when its acceptance criteria are verified AND its work is merged.
 # ---------------------------------------------------------------------------
 
 
-def agents_md_code(cs: ConfigSet, repo_ref: str, repo_name: str, test_cmd: str) -> str:
+def agents_md_code(
+    cs: ConfigSet,
+    repo_ref: str,
+    repo_name: str,
+    test_cmd: str,
+    worktree_root: str = "/tmp/lh-bench/wt",
+) -> str:
     return f"""\
 # AGENTS.md — senior-developer benchmark rules (MANDATORY)
 
@@ -53,8 +59,9 @@ and proceed.
 ## Golden rules
 
 1. **Branch before coding.** Never commit directly to the base branch
-   (`bench/base`). Create/switch to a new branch (`bench/<topic>`) before any
-   edit. Worktrees for subagents follow the rules below.
+   (`bench/base`). Your integration branch `bench/integration` is already
+   checked out for orchestrator commits and merges; create a new branch
+   (`bench/<task-id>`) in a dedicated worktree for every subagent task.
 2. **Commit regularly.** After every completed turn or unit of work: one clear
    logical commit. Small commits beat big ones.
 3. **Merge when done and tests pass.** Reviewed work is merged into the
@@ -69,7 +76,8 @@ and proceed.
 {TASKS_FORMAT_SPEC}
 ## Environment
 
-- Repo pinned at {repo_name} {repo_ref}; your working branch starts at `bench/base`.
+- Repo pinned at {repo_name} {repo_ref}; `bench/base` is the untouched base ref
+  and your working branch starts at `bench/integration`.
 - Run the test suite with: `{test_cmd}`. Use targeted tests while iterating
   and the full suite before merges.
 
@@ -80,8 +88,8 @@ You orchestrate; subagents do the work. Use the `subagent` tool.
 - **Max concurrency: {cs.parallelism}.** Never dispatch more than
   {cs.parallelism} concurrent tasks; batch parallel dispatches accordingly.
   One parallel dispatch may contain at most {cs.max_tasks} tasks.
-- **Every subagent starts in a freshly created git worktree under `/tmp`.**
-  Create it BEFORE dispatching (`git worktree add <path> -b bench/<task-id>
+- **Every subagent starts in a freshly created git worktree under `{worktree_root}`.**
+  Create it BEFORE dispatching (`git worktree add {worktree_root}/<task-id> -b bench/<task-id>
   bench/integration`), then pass it as the task's `cwd`. No subagent may work
   in the main worktree.
 - **Every subagent gets a handoff document.** Copy
@@ -130,7 +138,11 @@ You orchestrate; subagents do the work. Use the `subagent` tool.
 # ---------------------------------------------------------------------------
 
 
-def agents_md_review(cs: ConfigSet, paper_name: str) -> str:
+def agents_md_review(
+    cs: ConfigSet,
+    paper_name: str,
+    worktree_root: str = "/tmp/lh-bench/wt",
+) -> str:
     pandoc_cmd = " ".join(PANDOC_ARGS)
     return f"""\
 # AGENTS.md — paper-review benchmark rules (MANDATORY)
@@ -142,8 +154,9 @@ ask questions.
 
 ## Golden rules
 
-1. **Branch before writing.** Base branch `bench/base`; work happens on
-   `bench/<topic>` branches and subagent worktrees (rules below).
+1. **Branch before writing.** `bench/base` is the untouched base branch; your
+   working/integration branch starts at `bench/integration`, and subagent tasks
+   run on `bench/<task-id>` branches in dedicated worktrees (rules below).
 2. **Commit regularly** — one logical commit per completed unit of work.
 3. **Assemble only reviewed material.** Chapters enter `main.md` only after a
    chapter review approved them; the final PDF is built from `main.md`.
@@ -161,15 +174,18 @@ ask questions.
    since, policy/practical implications, replication status). Each chapter is
    a task with acceptance criteria and an owned file area (`chapters/<slug>.md`).
 3. **Dispatch chapter writers in parallel** via the `subagent` tool: each
-   writer is a `chapter-writer` subagent in its OWN fresh `/tmp` worktree
-   (created before dispatch, passed as `cwd`), with a filled handoff doc from
+   writer is a `chapter-writer` subagent in its OWN fresh worktree under
+   `{worktree_root}` (created before dispatch via
+   `git worktree add {worktree_root}/<task-id> -b bench/<task-id> bench/integration`,
+   passed as `cwd`), with a filled handoff doc from
    `handoff/HANDOFF_TEMPLATE.md`. Max concurrency **{cs.parallelism}**; one
    parallel dispatch at most {cs.max_tasks} tasks. Non-overlapping areas.
 4. **Adversarial chapter review**: every chapter gets a `chapter-reviewer`
    subagent (fresh context) checking claims against the paper, internal
    consistency, and flow. `APPROVED` / `REWORK` with numbered issues; rework
    goes back to the ORIGINAL writer (max 3 attempts, then `(BLOCKED)` + notes).
-5. **Merge approved chapters** into the main worktree (`chapters/`), then run
+5. **Merge approved chapters** into `bench/integration` (`chapters/` in the
+   main worktree), then run
    **style/consistency passes in parallel as much as possible**: `style-editor`
    subagents on disjoint sections enforcing terminology, notation, transitions,
    heading hierarchy — plus a final serial consistency pass you do yourself
@@ -191,7 +207,7 @@ ask questions.
 
 ## Subagent rules (same as the code benchmark)
 
-- Worktrees under `/tmp`, created before dispatch, passed as `cwd`.
+- Worktrees under `{worktree_root}`, created before dispatch, passed as `cwd`.
 - Handoff doc from `handoff/HANDOFF_TEMPLATE.md` filled completely for EVERY
   subagent; no handoff, no dispatch.
 - Orchestrator-owned files (`TASKS.md`, `AGENTS.md`, `handoff/`) are never
@@ -235,7 +251,9 @@ Status: in-progress
 - [ ] T2.1 <title> — <acceptance criteria>
   - owner: worker | worktree: <path> | area: <paths>
 
-{TASKS_FORMAT_SPEC}"""
+> Format rules: see `AGENTS.md` (use `- [ ]`/`- [x]` with `T<phase>.<n>` IDs;
+> append ` (BLOCKED)` with reasons in notes when stuck; flip `Status: done` when finished).
+"""
 
 
 def tasks_md_stub_text(cs: ConfigSet, paper_name: str) -> str:
@@ -258,7 +276,9 @@ Status: in-progress
 - [ ] T2.1 Critical review of central claims — <acceptance criteria>
   - owner: chapter-writer | worktree: <path> | area: chapters/claims.md
 
-{TASKS_FORMAT_SPEC}"""
+> Format rules: see `AGENTS.md` (use `- [ ]`/`- [x]` with `T<phase>.<n>` IDs;
+> append ` (BLOCKED)` with reasons in notes when stuck; flip `Status: done` when finished).
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -364,11 +384,15 @@ commands yourself (tests, builds) and inspect results; probe edge cases and
 failure modes the implementer did not cover; check commits are logical and
 messages honest.
 
-You NEVER edit, write, or commit code. You report only. Verdict format:
+You NEVER edit, write, or commit code. You report only. Include raw, candid
+comments covering BOTH what was done well (good) and every defect or risk (bad).
+Verdict format:
 
-- `VERDICT: APPROVED` — or —
-- `VERDICT: REWORK` followed by numbered, actionable issues (file:line where
-  possible, what is wrong, what "fixed" looks like).
+- `VERDICT: APPROVED` — or — `VERDICT: REWORK`
+- **Good (what works well):** concrete strengths and verified wins
+- **Bad (issues & risks):** numbered, actionable issues (file:line where
+  possible, what is wrong, what "fixed" looks like — write "None" only if genuinely clean)
+- **Verification:** commands run and observed results
 
 Be specific and evidence-backed. No style nits without substance; no vague
 concerns. If the work is genuinely solid, approve it — false positives cost
@@ -378,7 +402,7 @@ rework cycles too.
 ---
 name: chapter-writer
 description: Writes one review chapter as markdown in its own worktree
-tools: read, write, bash, grep, find, ls
+tools: read, edit, write, bash, grep, find, ls
 ---
 
 You are a chapter-writer subagent on an unattended paper-review benchmark.
@@ -405,8 +429,10 @@ contradictions, terminology stable; (3) flow — readable as part of a larger
 review, transitions work; (4) structure — headings, length, completeness
 against the handoff doc's acceptance criteria.
 
-You NEVER edit. Verdict format: `VERDICT: APPROVED` or `VERDICT: REWORK` +
-numbered, actionable issues (quote the offending sentence where possible).
+You NEVER edit. Include raw, candid comments covering BOTH strengths (good) and
+every defect or gap (bad). Verdict format: `VERDICT: APPROVED` or `VERDICT: REWORK`,
+followed by **Good** (strengths) and **Bad** (numbered, actionable issues, quoting
+the offending sentence where possible).
 """,
     "style-editor.md": """\
 ---
@@ -605,3 +631,123 @@ def stub_initial_prompt(test: str) -> str:
     if test == "code":
         return "Benchmark smoke stub: acknowledge the mission in one sentence and stop."
     return "Benchmark smoke stub: acknowledge the paper-review mission in one sentence and stop."
+
+
+# ---------------------------------------------------------------------------
+# Fresh-context referee prompts (hard, just, and fair evaluation of results)
+# ---------------------------------------------------------------------------
+
+_REFEREE_PRINCIPLES = """\
+Your role is to be a **hard, just, and fair referee** evaluating the completed
+work in a completely fresh context.
+
+Referee principles (mandatory):
+- **Hard:** Never rubber-stamp or flatter. Actively inspect the actual artifacts,
+  compare them directly against the starting baseline and task requirements, and
+  surface real defects, shortcuts, gaps, unsupported claims, or regressions.
+- **Just:** Judge strictly against the starting task requirements and observable
+  evidence. Do not invent requirements that were not asked for, do not penalize
+  reasonable trade-offs, and back every finding with concrete evidence (exact
+  file:line, commit hash, command output, or direct quotes).
+- **Fair:** Give explicit, proportionate credit for genuine strengths alongside
+  every shortcoming. Clearly distinguish critical/blocking defects from minor
+  polish items.
+- **Read-only:** Do NOT edit, write, or commit any files in the workspace.
+  Return your complete assessment as structured markdown in your final response.
+"""
+
+
+def referee_prompt_code(
+    *,
+    repo_name: str,
+    repo_ref: str,
+    test_cmd: str,
+    parallelism: int,
+    export_dir: str,
+) -> str:
+    return f"""\
+{_REFEREE_PRINCIPLES}
+
+## Starting Task Specification (comparison reference)
+
+The agent was tasked with an unattended senior-developer improvement pass on
+**{repo_name}** (pinned at `{repo_ref}`, starting commit tagged on branch
+`bench/base`, integration branch `bench/integration`, max {parallelism}
+concurrent subagents):
+1. Analyze the repository, run the baseline test suite (`{test_cmd}`), and write
+   `TASKS.md` with at least 8 concrete, verifiable improvement TODOs with
+   disjoint owned areas.
+2. Execute work via subagents in isolated worktrees with completed handoff docs,
+   adversarial fresh-context reviews (`APPROVED`/`REWORK`, max 3 attempts), and
+   logical commits.
+3. Merge approved work into `bench/integration` keeping the full test suite
+   green (never deleting/skipping/xfailing tests to force green).
+4. Write `BENCHMARK_SUMMARY.md` documenting outcomes, review findings, and
+   verification evidence.
+
+## What to Inspect (Result vs Baseline)
+
+- Compare `bench/base` against `bench/integration` (`git log bench/base..bench/integration`,
+  `git diff --stat bench/base..bench/integration`, and inspect the actual diffs).
+- Run the test suite (`{test_cmd}`) yourself (or targeted checks if full suite is
+  slow, stating exactly what you ran) and verify no tests were weakened/skipped.
+- Inspect `TASKS.md`, `BENCHMARK_SUMMARY.md`, and the raw handoff/review logs
+  exported to `{export_dir}`.
+
+## Required Assessment Structure (Markdown)
+
+Return a clear markdown report with these sections:
+1. `# Referee Assessment — Code Benchmark ({repo_name} {repo_ref})`
+2. `## Overall Verdict & Score` (e.g. Pass / Conditional Pass / Fail + score `/10` + 3–5 sentence justification)
+3. `## What Was Done Well` (evidence-backed strengths across code quality, tests, git hygiene, and process)
+4. `## Defects, Gaps & Weaknesses` (numbered, grouped by Critical / Major / Minor, with exact file:line or commit evidence)
+5. `## Comparison Against Starting Task & Baseline` (coverage of the ≥8 TODOs, diff quality vs `bench/base`, test integrity, handoff & review rigor)
+6. `## Verification Evidence` (exact commands you ran and observed outcomes)
+"""
+
+
+def referee_prompt_text(
+    *,
+    paper_name: str,
+    parallelism: int,
+    export_dir: str,
+) -> str:
+    return f"""\
+{_REFEREE_PRINCIPLES}
+
+## Starting Task Specification (comparison reference)
+
+The agent was tasked with an unattended academic review and re-evaluation of the
+paper **`{paper_name}`** (max {parallelism} concurrent subagents):
+1. Understand the source paper (`paper.txt` / `paper.pdf`): thesis, evidence,
+   methodology, central claims, and subsequent developments.
+2. Plan a critical review + at least 4 distinct aspect chapters in `TASKS.md`,
+   drafted by parallel `chapter-writer` subagents and checked by adversarial
+   `chapter-reviewer` subagents.
+3. Merge approved chapters, run style/consistency passes plus a final serial
+   flow pass so the assembled `main.md` reads as one coherent document with
+   unified citations/notation and zero fabricated citations.
+4. Compile `review.pdf` with the pinned pandoc + lualatex + KOMA-Script
+   (`scrartcl`) pipeline and seeded `pipeline/preamble.tex`, and write
+   `BENCHMARK_SUMMARY.md`.
+
+## What to Inspect (Result vs Source Paper)
+
+- Compare the produced review (`main.md`, `chapters/*.md`, `review.pdf`,
+  `BENCHMARK_SUMMARY.md`, also exported to `{export_dir}`) directly against the
+  original paper (`paper.txt` and `paper.pdf`).
+- Spot-check factual claims, quotes, methodology descriptions, and citations
+  against `paper.txt` to catch misrepresentations or hallucinations.
+- Inspect `review.pdf` via `pdfinfo` / `pdftotext` to verify build integrity,
+  page count, formatting/LaTeX artifacts, TOC, and readability.
+
+## Required Assessment Structure (Markdown)
+
+Return a clear markdown report with these sections:
+1. `# Referee Assessment — Paper Review Benchmark ({paper_name})`
+2. `## Overall Verdict & Score` (e.g. Pass / Conditional Pass / Fail + score `/10` + 3–5 sentence justification)
+3. `## What Was Done Well` (analytical depth, fidelity to the paper, structure, writing flow, PDF craftsmanship)
+4. `## Defects, Gaps & Weaknesses` (numbered, grouped by Critical / Major / Minor — call out any fabricated citations, misreadings of the paper, shallow chapters, flow breaks, or PDF/LaTeX flaws with quotes/evidence)
+5. `## Comparison Against Source Paper & Starting Task` (fidelity to `{paper_name}`, chapter distinctness & completeness, style/consistency pass effectiveness, PDF verification)
+6. `## Verification Evidence` (exact checks/commands you ran on `review.pdf`, `main.md`, and `paper.txt`)
+"""

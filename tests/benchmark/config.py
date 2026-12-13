@@ -25,6 +25,8 @@ DEFAULT_PAPER = _BENCH_DIR / "stiglitz-rethinking-macro-what-failed-and-how-to-f
 def repo_name_from_url(url: str) -> str:
     """Human-readable repo name from a git URL or local path (last segment)."""
     name = url.rstrip("/").rsplit("/", 1)[-1]
+    if ":" in name:
+        name = name.rsplit(":", 1)[-1]
     return name.removesuffix(".git") or url
 
 
@@ -72,17 +74,19 @@ class BenchmarkOptions:
     shallow: int | None = None  # clone depth (smoke runs); None = full history
     paper: Path = DEFAULT_PAPER
     workspace_root: Path = Path("/tmp/lh-bench")
+    output_dir: Path | None = None  # None -> caller's current working directory
     metrics_dir: Path | None = None  # None -> llama_handler.common.DEFAULT_METRICS_DIR
     min_context_tokens: int = 150_000
     max_turns: int = 12
     turn_timeout_s: float = 4 * 3600.0
     stub_pi: bool = False
+    skip_venv: bool = False  # smoke mode: no .venv creation for the code test
     skip_metrics: bool = False
+    skip_referee: bool = False
     metrics_selftest: bool = False
     pdf_selftest: bool = False
     clean_workspace: bool = False
     python_version: str = "3.14"
-    skip_venv: bool = False  # smoke mode: no .venv creation for the code test
     quiet: bool = False
 
     @classmethod
@@ -97,6 +101,8 @@ class BenchmarkOptions:
             opts.model = os.environ["BENCH_MODEL"]
         if os.environ.get("BENCH_WORKSPACE"):
             opts.workspace_root = Path(os.environ["BENCH_WORKSPACE"]).expanduser()
+        if os.environ.get("BENCH_OUTPUT_DIR"):
+            opts.output_dir = Path(os.environ["BENCH_OUTPUT_DIR"]).expanduser()
         if os.environ.get("BENCH_METRICS_DIR"):
             opts.metrics_dir = Path(os.environ["BENCH_METRICS_DIR"]).expanduser()
         if os.environ.get("BENCH_MIN_CONTEXT"):

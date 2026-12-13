@@ -22,6 +22,7 @@ from pathlib import Path
 
 TURN_DELAY_S = float(os.environ.get("BENCH_STUB_TURN_DELAY", "0.2"))
 TEST = os.environ.get("BENCH_TEST", "code")
+ROLE = os.environ.get("BENCH_ROLE", "worker")
 PROMPT_COUNT = 0
 LAST_ASSISTANT = "stub: mission acknowledged"
 
@@ -36,22 +37,120 @@ def _respond(rid: str, command: str, data: dict | None = None, success: bool = T
 
 
 def _events_for_turn() -> None:
+    global LAST_ASSISTANT
     step = max(TURN_DELAY_S / 8.0, 0.005)
     _emit({"type": "agent_start"})
     time.sleep(step)
     _emit({"type": "turn_start"})
     time.sleep(step)
-    _emit({"type": "message_start", "message": {"role": "assistant"}})
-    for i in range(3):
-        time.sleep(step)
+    if ROLE == "referee":
+        LAST_ASSISTANT = (
+            f"# Referee Assessment — {TEST} Benchmark (stub)\n\n"
+            "## Overall Verdict & Score\n\n"
+            "Conditional Pass — 7/10 (stub smoke assessment).\n\n"
+            "## What Was Done Well\n\n"
+            "- Artifacts and structure present for comparison.\n\n"
+            "## Defects, Gaps & Weaknesses\n\n"
+            "1. Minor: simulated stub output only.\n"
+        )
+        _emit({"type": "message_start", "message": {"role": "assistant"}})
         _emit(
             {
-                "type": "message_update",
-                "message": {"role": "assistant", "content": [{"type": "text", "text": f"stub chunk {i}"}]},
-                "usage": {"input": 5000 + i * 100, "output": 100 + i, "cacheRead": 0, "cacheWrite": 0},
+                "type": "message_end",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": LAST_ASSISTANT}]},
             }
         )
-    _emit({"type": "message_end", "message": {"role": "assistant"}})
+    else:
+        _emit({"type": "message_start", "message": {"role": "assistant"}})
+        for i in range(3):
+            time.sleep(step)
+            _emit(
+                {
+                    "type": "message_update",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": f"stub chunk {i}"}],
+                    },
+                    "usage": {"input": 5000 + i * 100, "output": 100 + i, "cacheRead": 0, "cacheWrite": 0},
+                }
+            )
+        _emit({"type": "message_end", "message": {"role": "assistant"}})
+        if TEST == "code" and PROMPT_COUNT == 1:
+            now_ms = int(time.time() * 1000)
+            _emit(
+                {
+                    "type": "tool_execution_end",
+                    "toolName": "subagent",
+                    "toolCallId": "stub-call-worker-1",
+                    "timestamp": now_ms,
+                    "result": {
+                        "content": [{"type": "text", "text": "STATUS: DONE"}],
+                        "details": {
+                            "mode": "single",
+                            "isError": False,
+                            "results": [
+                                {
+                                    "agent": "worker",
+                                    "status": "completed",
+                                    "task": "# Subagent handoff — T2.1: Stub task\n\nImplement T2.1 in worktree.",
+                                    "messages": [
+                                        {
+                                            "role": "assistant",
+                                            "content": [
+                                                {
+                                                    "type": "text",
+                                                    "text": "1. STATUS: DONE\n2. Changes: stub edit\n3. Verification: pytest passed",
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "stderr": "",
+                                    "usage": {"turns": 1, "input": 1200, "output": 200},
+                                }
+                            ],
+                        },
+                    },
+                }
+            )
+            _emit(
+                {
+                    "type": "tool_execution_end",
+                    "toolName": "subagent",
+                    "toolCallId": "stub-call-reviewer-1",
+                    "timestamp": now_ms + 1000,
+                    "result": {
+                        "content": [{"type": "text", "text": "VERDICT: APPROVED"}],
+                        "details": {
+                            "mode": "single",
+                            "isError": False,
+                            "results": [
+                                {
+                                    "agent": "reviewer",
+                                    "status": "completed",
+                                    "task": "Adversarial review for T2.1: inspect diff and run tests.",
+                                    "messages": [
+                                        {
+                                            "role": "assistant",
+                                            "content": [
+                                                {
+                                                    "type": "text",
+                                                    "text": (
+                                                        "VERDICT: APPROVED\n\n"
+                                                        "**Good:** Scoped diff and passing tests.\n"
+                                                        "**Bad:** None (simulated)."
+                                                    ),
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "stderr": "",
+                                    "usage": {"turns": 1, "input": 900, "output": 150},
+                                }
+                            ],
+                        },
+                    },
+                }
+            )
     time.sleep(step)
     _emit({"type": "turn_end"})
     time.sleep(step)
@@ -86,6 +185,8 @@ def _simulate_side_effects() -> None:
     """Write the minimal workspace files the orchestrator's probes look for."""
     global PROMPT_COUNT
     PROMPT_COUNT += 1
+    if ROLE == "referee":
+        return
     cwd = Path.cwd()
     if TEST == "code":
         ids = ["T1.1", "T2.1", "T2.2"]
@@ -110,6 +211,8 @@ def _simulate_side_effects() -> None:
         (chapters / f"aspect-{PROMPT_COUNT}.md").write_text(
             f"# Aspect {PROMPT_COUNT}\n\nStub chapter content (simulated).\n", encoding="utf-8"
         )
+        if PROMPT_COUNT >= 2 and not (cwd / "main.md").exists():
+            (cwd / "main.md").write_text("# Stub Review\n\nConsolidated stub review.\n", encoding="utf-8")
         if PROMPT_COUNT >= 2 and not (cwd / "review.pdf").exists():
             (cwd / "review.pdf").write_bytes(b"%PDF-1.4\n% stub placeholder (smoke test only)\n")
         if len(done) == len(ids) and _summary_allowed():

@@ -73,13 +73,17 @@ def collect_window_metrics(
     Raises `SystemExit` when the target container does not exist or pyarrow is
     missing (both mirror `llama-handler metrics` failure behavior).
     """
+    collected_at = _as_utc(now_utc or datetime.now(timezone.utc))
+    start_utc, end_utc = _as_utc(start_utc), _as_utc(end_utc)
+    if start_utc > end_utc:
+        raise ValueError(
+            f"invalid metrics window: start_utc ({start_utc.isoformat()}) > end_utc ({end_utc.isoformat()})"
+        )
+
     # Ensures pyarrow is present before any container I/O (die()s with a clear hint).
     from llama_handler.metrics import _require_pyarrow
 
     _require_pyarrow()
-
-    collected_at = _as_utc(now_utc or datetime.now(timezone.utc))
-    start_utc, end_utc = _as_utc(start_utc), _as_utc(end_utc)
     out_dir = Path(metrics_dir or DEFAULT_METRICS_DIR).expanduser().resolve() / "benchmark"
     rt = get_runtime()
 
@@ -156,9 +160,12 @@ def collect_window_metrics(
     for rec in kept:
         rec.config_hash = cfg_hash
 
+    min_utc = datetime.min.replace(tzinfo=timezone.utc)
     kept.sort(
         key=lambda r: (
-            r.stopped_at_utc or datetime.min.replace(tzinfo=timezone.utc),
+            _as_utc(r.stopped_at_utc or r.started_at_utc)
+            if (r.stopped_at_utc or r.started_at_utc) is not None
+            else min_utc,
             r.target,
             r.request_id,
         )

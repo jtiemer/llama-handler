@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,7 @@ for _p in (_TESTS_DIR, _REPO_ROOT, _REPO_ROOT / "src"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from benchmark import pi_runner, prompts, review_pipeline  # noqa: E402
+from benchmark import artifacts, pi_runner, prompts, review_pipeline  # noqa: E402
 from benchmark.config import (  # noqa: E402
     CONFIG_SETS,
     TESTS_ORDER,
@@ -53,8 +54,15 @@ from benchmark.metrics_bench import collect_window_metrics  # noqa: E402
 from benchmark.pi_runner import PiRpcClient, PiRpcError  # noqa: E402
 from llama_handler.common import DEFAULT_METRICS_DIR, die  # noqa: E402
 
-TASKS_RE = re.compile(r"^\s*-\s*\[( |x|X)\]\s+(T\S+)", re.MULTILINE)
+_FENCED_BLOCK_RE = re.compile(r"(?ms)^[ \t]*(```|~~~)[^\n]*\n.*?^[ \t]*\1[ \t]*$")
+_UNCLOSED_FENCE_RE = re.compile(r"(?ms)^[ \t]*(?:```|~~~)[^\n]*\n.*\Z")
+TASKS_RE = re.compile(r"^\s*-\s*\[( |x|X)\]\s+[*`]*(T\d[^\s*`:]*)", re.MULTILINE)
 STATUS_DONE_RE = re.compile(r"^Status:\s*done\s*$", re.MULTILINE)
+
+
+def _strip_fenced_blocks(text: str) -> str:
+    """Remove fenced markdown code blocks so example checkboxes are never parsed."""
+    return _UNCLOSED_FENCE_RE.sub("", _FENCED_BLOCK_RE.sub("", text))
 
 
 def _utcnow() -> datetime:
@@ -65,8 +73,42 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False)  # noqa: S603
 
 
+def _git_checked(args: list[str], cwd: Path, action: str) -> None:
+    proc = _git(args, cwd)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()[-300:]
+        raise RuntimeError(f"git {action} failed (rc={proc.returncode}): {detail}")
+
+
 def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, check=False)  # noqa: S603
+
+
+def _is_valid_pdf(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        with path.open("rb") as fh:
+            return fh.read(5) == b"%PDF-"
+    except OSError:
+        return False
+
+
+def _count_lines(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        return sum(1 for _ in fh)
+
+
+def _effective_test_cmd(repo: Path, opts: BenchmarkOptions) -> str:
+    """Resolve the default relative `.venv/...` command to an absolute path for subagent worktrees."""
+    if opts.test_cmd.startswith(".venv/") and (repo / ".venv").is_dir():
+        parts = shlex.split(opts.test_cmd)
+        if parts and parts[0].startswith(".venv/"):
+            parts[0] = str((repo / parts[0]).resolve())
+            return shlex.join(parts)
+    return opts.test_cmd
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +140,7 @@ def probe_workspace(test: str, repo: Path) -> dict[str, Any]:
             text = tasks_md.read_text(encoding="utf-8", errors="replace")
         except OSError:
             text = ""
+        text = _strip_fenced_blocks(text)
         for m in TASKS_RE.finditer(text):
             mark, _tid = m.group(1), m.group(2)
             state["tasks_total"] += 1
@@ -137,7 +180,7 @@ def probe_workspace(test: str, repo: Path) -> dict[str, Any]:
         if chapters_dir.is_dir():
             state["chapters"] = sum(1 for _ in chapters_dir.glob("*.md"))
         pdf = repo / "review.pdf"
-        state["pdf_ok"] = pdf.is_file() and pdf.stat().st_size > 0
+        state["pdf_ok"] = _is_valid_pdf(pdf)
     summary = repo / "BENCHMARK_SUMMARY.md"
     state["summary_ok"] = summary.is_file() and summary.stat().st_size > 0
     return state
@@ -147,7 +190,7 @@ def _choose_next(
     test: str, state: dict[str, Any], sent: set[str], test_cmd: str
 ) -> tuple[str | None, str | None]:
     """Pick the next turn prompt from observed state; `(None, None)` = mission complete."""
-    if state["summary_ok"]:
+    if state["summary_ok"] and state["tasks_open_unblocked"] == 0:
         return None, None
     if state["tasks_total"] == 0:
         if "nudge" not in sent:
@@ -175,25 +218,48 @@ def _choose_next(
 # ---------------------------------------------------------------------------
 
 
-def _write_fixtures(test: str, repo: Path, cs: ConfigSet, opts: BenchmarkOptions) -> None:
+def _write_fixtures(
+    test: str,
+    repo: Path,
+    cs: ConfigSet,
+    opts: BenchmarkOptions,
+    *,
+    worktree_root: str,
+    test_cmd: str | None = None,
+) -> None:
     (repo / "handoff").mkdir(parents=True, exist_ok=True)
     (repo / "handoff" / "HANDOFF_TEMPLATE.md").write_text(prompts.HANDOFF_TEMPLATE, encoding="utf-8")
     if test == "code":
         repo_name = repo_name_from_url(opts.repo)
         (repo / "AGENTS.md").write_text(
-            prompts.agents_md_code(cs, opts.repo_ref, repo_name, opts.test_cmd), encoding="utf-8"
+            prompts.agents_md_code(
+                cs, opts.repo_ref, repo_name, test_cmd or opts.test_cmd, worktree_root=worktree_root
+            ),
+            encoding="utf-8",
         )
         (repo / "TASKS.md").write_text(
             prompts.tasks_md_stub_code(cs, opts.repo_ref, repo_name), encoding="utf-8"
         )
     else:
         paper_name = Path(opts.paper).name
-        (repo / "AGENTS.md").write_text(prompts.agents_md_review(cs, paper_name), encoding="utf-8")
+        (repo / "AGENTS.md").write_text(
+            prompts.agents_md_review(cs, paper_name, worktree_root=worktree_root), encoding="utf-8"
+        )
         (repo / "TASKS.md").write_text(prompts.tasks_md_stub_text(cs, paper_name), encoding="utf-8")
 
 
+def _exclude_git_path(repo: Path, pattern: str) -> None:
+    exclude = repo / ".git" / "info" / "exclude"
+    if not exclude.parent.is_dir():
+        return
+    existing = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
+    if pattern not in existing.splitlines():
+        prefix = "\n" if existing and not existing.endswith("\n") else ""
+        exclude.write_text(f"{existing}{prefix}{pattern}\n", encoding="utf-8")
+
+
 def setup_code_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tuple[Path, list[str]]:
-    """Clone the target repo, create bench/base + bench/integration, write fixtures, build venv."""
+    """Clone the target repo, create bench/base + bench/integration, build venv, write fixtures."""
     warnings: list[str] = []
     repo = ws / "repo"
     clone_cmd = ["git", "clone", "--branch", opts.repo_ref]
@@ -203,13 +269,11 @@ def setup_code_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
     proc = _run(clone_cmd, ws)
     if proc.returncode != 0:
         raise RuntimeError(f"git clone failed (rc={proc.returncode}): {proc.stderr.strip()[-500:]}")
-    _git(["config", "user.name", "pi-agent benchmark"], repo)
-    _git(["config", "user.email", "benchmark@llama-handler.local"], repo)
-    _git(["checkout", "-b", "bench/base", opts.repo_ref], repo)
-    _write_fixtures("code", repo, cs, opts)
-    _git(["add", "AGENTS.md", "TASKS.md", "handoff"], repo)
-    _git(["commit", "-m", "benchmark scaffolding: AGENTS.md, TASKS.md, handoff template"], repo)
-    _git(["branch", "bench/integration"], repo)
+    _git_checked(["config", "user.name", "pi-agent benchmark"], repo, "config user.name")
+    _git_checked(["config", "user.email", "benchmark@llama-handler.local"], repo, "config user.email")
+    _git_checked(["config", "commit.gpgsign", "false"], repo, "config commit.gpgsign")
+    _git_checked(["config", "tag.gpgsign", "false"], repo, "config tag.gpgsign")
+    _git_checked(["checkout", "-b", "bench/base"], repo, "create bench/base")
 
     if not opts.skip_venv:
         if shutil.which("uv") is None:
@@ -220,6 +284,7 @@ def setup_code_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
                 "(pass --test-cmd if the suite needs a prepared environment)"
             )
         else:
+            _exclude_git_path(repo, ".venv/")
             venv = _run(["uv", "venv", "--python", opts.python_version, str(repo / ".venv")], ws)
             if venv.returncode != 0:
                 warnings.append(f"uv venv failed: {venv.stderr.strip()[-300:]}")
@@ -246,6 +311,23 @@ def setup_code_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
                     warnings.append(f"dependency install failed: {inst.stderr.strip()[-300:]}")
     else:
         warnings.append("--skip-venv: no .venv created (smoke mode)")
+
+    effective_test_cmd = _effective_test_cmd(repo, opts)
+    _write_fixtures(
+        "code",
+        repo,
+        cs,
+        opts,
+        worktree_root=str(ws / "wt"),
+        test_cmd=effective_test_cmd,
+    )
+    _git_checked(["add", "-f", "AGENTS.md", "TASKS.md", "handoff"], repo, "stage scaffolding")
+    _git_checked(
+        ["commit", "-m", "benchmark scaffolding: AGENTS.md, TASKS.md, handoff template"],
+        repo,
+        "commit scaffolding",
+    )
+    _git_checked(["checkout", "-b", "bench/integration"], repo, "checkout bench/integration")
     return repo, warnings
 
 
@@ -254,11 +336,17 @@ def setup_text_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
     warnings: list[str] = []
     repo = ws / "workspace"
     repo.mkdir(parents=True, exist_ok=True)
-    _git(["init", "-b", "bench/base"], repo)
-    _git(["config", "user.name", "pi-agent benchmark"], repo)
-    _git(["config", "user.email", "benchmark@llama-handler.local"], repo)
+    _git_checked(["init", "-b", "bench/base"], repo, "init")
+    _git_checked(["config", "user.name", "pi-agent benchmark"], repo, "config user.name")
+    _git_checked(["config", "user.email", "benchmark@llama-handler.local"], repo, "config user.email")
+    _git_checked(["config", "commit.gpgsign", "false"], repo, "config commit.gpgsign")
+    _git_checked(["config", "tag.gpgsign", "false"], repo, "config tag.gpgsign")
 
-    paper_src = Path(opts.paper)
+    missing_pdf_tools = review_pipeline.preflight()
+    if missing_pdf_tools:
+        warnings.append("PDF pipeline preflight: " + "; ".join(missing_pdf_tools))
+
+    paper_src = Path(opts.paper).expanduser()
     if paper_src.is_file():
         shutil.copy2(paper_src, repo / "paper.pdf")
         if shutil.which("pdftotext") is not None:
@@ -271,13 +359,14 @@ def setup_text_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
         warnings.append(f"paper not found at {paper_src}: text test will lack source material")
 
     review_pipeline.write_starter_files(repo)
-    _write_fixtures("text", repo, cs, opts)
-    _git(["add", "-A"], repo)
-    _git(
+    _write_fixtures("text", repo, cs, opts, worktree_root=str(ws / "wt"))
+    _git_checked(["add", "-A"], repo, "stage scaffolding")
+    _git_checked(
         ["commit", "-m", "benchmark scaffolding: paper, AGENTS.md, TASKS.md, handoff template, pipeline"],
         repo,
+        "commit scaffolding",
     )
-    _git(["branch", "bench/integration"], repo)
+    _git_checked(["checkout", "-b", "bench/integration"], repo, "checkout bench/integration")
     return repo, warnings
 
 
@@ -295,11 +384,12 @@ def run_one_test(
     agent_dir: Path,
     session_dir: Path,
     root: Path,
+    output_dir: Path,
     model_id: str,
     log,
 ) -> dict[str, Any]:
     cs = config_set_by_name(cs_name)
-    ws = root / test
+    ws = root / cs_name / test
     ws.mkdir(parents=True, exist_ok=True)
     entry: dict[str, Any] = {
         "test": test,
@@ -346,13 +436,16 @@ def run_one_test(
         verbose=not opts.quiet,
     )
 
+    effective_test_cmd = _effective_test_cmd(workdir, opts) if test == "code" else opts.test_cmd
     start_utc = _utcnow()
     max_context = 0
     sent: set[str] = set()
     if opts.stub_pi:
         prompt = prompts.stub_initial_prompt(test)
     elif test == "code":
-        prompt = prompts.initial_prompt_code(cs, opts.repo_ref, repo_name_from_url(opts.repo), opts.test_cmd)
+        prompt = prompts.initial_prompt_code(
+            cs, opts.repo_ref, repo_name_from_url(opts.repo), effective_test_cmd
+        )
     else:
         prompt = prompts.initial_prompt_text(cs, Path(opts.paper).name)
     sent.add("initial")
@@ -395,15 +488,16 @@ def run_one_test(
                 entry["warnings"].append(f"turn {turn_no}: {err}")
             if not result.settled:
                 entry["status"] = "failed"
-                log(f"[{test}/{cs_name}] turn {turn_no} did not settle; stopping")
+                log(f"[{test}/{cs_name}] turn {turn_no} did not settle; aborting and stopping")
+                client.abort()
                 break
             log(f"[{test}/{cs_name}] turn {turn_no} settled (ctx={ctx})")
 
             state = probe_workspace(test, workdir)
-            if state["summary_ok"] and state["tasks_open"] == 0:
+            if state["summary_ok"] and state["tasks_open_unblocked"] == 0:
                 log(f"[{test}/{cs_name}] mission complete after turn {turn_no}")
                 break
-            nxt, phase = _choose_next(test, state, sent, opts.test_cmd)
+            nxt, phase = _choose_next(test, state, sent, effective_test_cmd)
             if nxt is None:
                 log(f"[{test}/{cs_name}] no further work indicated; stopping after turn {turn_no}")
                 break
@@ -446,7 +540,7 @@ def run_one_test(
                 "config_file": str(cfg_file) if cfg_file else None,
             }
             log(f"[{test}/{cs_name}] metrics: {path} ({rows} rows, {req} requests)")
-        except Exception as exc:  # noqa: BLE001 — metrics failure must not lose the run
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 — metrics failure must not lose the run
             entry["metrics"] = None
             entry["warnings"].append(f"metrics collection failed: {exc}")
             log(f"[{test}/{cs_name}] metrics collection failed: {exc}")
@@ -455,11 +549,52 @@ def run_one_test(
     transcript = ws / "transcript.jsonl"
     entry["post_checks"] = {
         **final_state,
-        "transcript_lines": sum(1 for _ in transcript.open(encoding="utf-8", errors="replace"))
-        if transcript.is_file()
-        else 0,
+        "transcript_lines": _count_lines(transcript),
         "stderr_bytes": (ws / "stderr.log").stat().st_size if (ws / "stderr.log").is_file() else 0,
     }
+
+    # Export deliverables into `<output_dir>/benchmark/<TIMESTAMP>-{text|coding}/`.
+    test_stamp = start_utc.strftime("%Y%m%dT%H%M%SZ")
+    export_dir: Path | None = None
+    try:
+        export_dir = artifacts.make_export_dir(output_dir, test=test, timestamp=test_stamp)
+        if test == "text":
+            exported = artifacts.export_text_artifacts(workdir, export_dir)
+        else:
+            exported = artifacts.export_code_artifacts(
+                workdir, transcript, export_dir, default_timestamp=test_stamp
+            )
+        entry["export_dir"] = str(export_dir)
+        entry["exported_files"] = exported
+        log(f"[{test}/{cs_name}] exported {len(exported)} artifact(s) -> {export_dir}")
+    except (OSError, RuntimeError) as exc:
+        entry["export_dir"] = str(export_dir) if export_dir else None
+        entry["exported_files"] = []
+        entry["warnings"].append(f"artifact export failed: {exc}")
+        log(f"[{test}/{cs_name}] artifact export failed: {exc}")
+
+    # Fresh-context referee assessment (runs AFTER end_utc so benchmark metrics stay pure).
+    entry["referee_assessment"] = None
+    if not opts.skip_referee and export_dir is not None:
+        try:
+            ref_path = artifacts.run_referee_assessment(
+                test=test,
+                cs=cs,
+                opts=opts,
+                agent_dir=agent_dir,
+                ws=ws,
+                workdir=workdir,
+                export_dir=export_dir,
+                model_id=model_id,
+                effective_test_cmd=effective_test_cmd,
+                stub_path=stub_path,
+                log=log,
+            )
+            entry["referee_assessment"] = str(ref_path) if ref_path else None
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 — referee failure must not lose the run
+            entry["warnings"].append(f"referee assessment failed: {exc}")
+            log(f"[{test}/{cs_name}] referee assessment failed: {exc}")
+
     if entry["status"] == "ok" and entry["warnings"]:
         entry["status"] = "ok-with-warnings"
     return entry
@@ -470,7 +605,7 @@ def _load_master_config():
         from llama_handler.config import load_master_config
 
         return load_master_config()
-    except Exception:  # noqa: BLE001 — missing/broken user config must not block a run
+    except (Exception, SystemExit):  # noqa: BLE001 — missing/broken user config must not block a run
         return None
 
 
@@ -500,7 +635,7 @@ def run_metrics_selftest(opts: BenchmarkOptions) -> int:
 
 
 def run_pdf_selftest(opts: BenchmarkOptions) -> int:
-    ws = opts.workspace_root / "pdf-selftest"
+    ws = opts.workspace_root.expanduser() / "pdf-selftest"
     ws.mkdir(parents=True, exist_ok=True)
     ok, detail = review_pipeline.selftest(ws)
     print(f"pdf self-test: {'OK' if ok else 'FAILED'} — {detail}")
@@ -514,7 +649,7 @@ def run_pdf_selftest(opts: BenchmarkOptions) -> int:
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="pi-agent benchmark harness (see tests/benchmark/TASKS.md)",
+        description="pi-agent benchmark harness (see docs/benchmark.md)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
@@ -543,6 +678,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--workspace-root", default=None, help="workspace root (default: $BENCH_WORKSPACE or /tmp/lh-bench)"
     )
     p.add_argument(
+        "--output-dir",
+        default=None,
+        help="base directory where benchmark/TIMESTAMP-{text,coding} folders are dropped (default: $BENCH_OUTPUT_DIR or cwd)",
+    )
+    p.add_argument(
         "--metrics-dir",
         default=None,
         help="metrics dir (default: $BENCH_METRICS_DIR or llama-handler default)",
@@ -563,6 +703,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--skip-venv", action="store_true", help="skip .venv creation for the code test (smoke)")
     p.add_argument("--skip-metrics", action="store_true", help="skip windowed metrics collection")
+    p.add_argument(
+        "--skip-referee", action="store_true", help="skip the post-run fresh-context referee assessment"
+    )
     p.add_argument(
         "--metrics-selftest", action="store_true", help="collect a last-hour metrics window and exit"
     )
@@ -586,14 +729,19 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
         "test_cmd",
         "paper",
         "workspace_root",
+        "output_dir",
         "metrics_dir",
         "python_version",
     ):
         value = getattr(args, field)
         if value is not None:
-            setattr(
-                opts, field, Path(value) if field in ("paper", "workspace_root", "metrics_dir") else value
-            )
+            if field in ("paper", "workspace_root", "output_dir", "metrics_dir"):
+                value = Path(value).expanduser()
+            elif field == "base_url":
+                value = str(value).rstrip("/")
+            setattr(opts, field, value)
+    if args.min_context is not None:
+        opts.min_context_tokens = args.min_context
     if args.shallow is not None:
         opts.shallow = args.shallow
     opts.max_turns = args.max_turns
@@ -601,8 +749,18 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
     opts.stub_pi = args.stub_pi
     opts.skip_venv = args.skip_venv
     opts.skip_metrics = args.skip_metrics
+    opts.skip_referee = args.skip_referee
     opts.clean_workspace = args.clean
     opts.quiet = args.quiet
+
+    if opts.max_turns < 1:
+        die("--max-turns must be >= 1")
+    if opts.turn_timeout_s <= 0:
+        die("--turn-timeout must be > 0")
+    if opts.min_context_tokens < 0:
+        die("--min-context must be >= 0")
+    if opts.shallow is not None and opts.shallow < 1:
+        die("--shallow must be >= 1")
     return opts
 
 
@@ -632,7 +790,7 @@ def main(argv: list[str] | None = None) -> int:
     context_window = engine.context_window if engine else pi_runner.FALLBACK_CONTEXT_WINDOW
 
     stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
-    root = opts.workspace_root / stamp
+    root = opts.workspace_root.expanduser() / stamp
     root.mkdir(parents=True, exist_ok=True)
     agent_dir = root / "agent-dir"
     pi_runner.setup_agent_dir(
@@ -682,6 +840,16 @@ def main(argv: list[str] | None = None) -> int:
         },
     }
 
+    metrics_dir = Path(opts.metrics_dir or DEFAULT_METRICS_DIR).expanduser()
+    output_dir = (opts.output_dir or Path.cwd()).expanduser().resolve()
+    summary_path = root / "run-summary.json"
+    keep_dir = metrics_dir / "benchmark"
+
+    def _save_summary() -> None:
+        summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        keep_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(summary_path, keep_dir / f"run-summary-{stamp}.json")
+
     for cs in config_sets:
         for test in opts.tests:
             log(f"=== {cs.name}/{test}: starting ===")
@@ -693,18 +861,15 @@ def main(argv: list[str] | None = None) -> int:
                 agent_dir=agent_dir,
                 session_dir=session_dir,
                 root=root,
+                output_dir=output_dir,
                 model_id=model_id,
                 log=log,
             )
             summary["tests"].append(entry)
+            _save_summary()
             log(f"=== {cs.name}/{test}: {entry['status']} ({entry.get('duration_s', '?')}s) ===")
 
-    metrics_dir = Path(opts.metrics_dir or DEFAULT_METRICS_DIR)
-    summary_path = root / "run-summary.json"
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    keep_dir = metrics_dir / "benchmark"
-    keep_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(summary_path, keep_dir / f"run-summary-{stamp}.json")
+    _save_summary()
 
     if opts.clean_workspace:
         shutil.rmtree(root, ignore_errors=True)
@@ -726,6 +891,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         for w in entry.get("warnings", []):
             print(f"      warning: {w}")
+        if entry.get("export_dir"):
+            ref_s = " + referee" if entry.get("referee_assessment") else ""
+            print(f"      artifacts: {entry['export_dir']}{ref_s}")
     print(f"  workspace: {root}{' (deleted)' if opts.clean_workspace else ''}")
     print(f"  run summary: {keep_dir / f'run-summary-{stamp}.json'}")
 
