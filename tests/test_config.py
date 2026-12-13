@@ -229,3 +229,35 @@ def test_memory_reserves_defaults_prompt_persistence_and_rendering(tmp_path: Pat
     # Effective container cap respects host RAM minus min_ram_free_mib on smaller hosts
     assert res2.effective_container_ram_mib(65536) == 32768
     assert res2.effective_container_ram_mib(32768) == 16384
+
+
+def test_seccomp_resolution_and_invalid_config_errors(tmp_path: Path):
+    import json
+
+    import pytest
+
+    from llama_handler.config import parse_memory_reserves, resolve_seccomp_opt
+
+    assert resolve_seccomp_opt("unconfined") == "seccomp=unconfined"
+    bundled_opt = resolve_seccomp_opt("bundled")
+    assert bundled_opt.startswith("seccomp=")
+    bundled_path = Path(bundled_opt.split("=", 1)[1])
+    assert bundled_path.is_file()
+    assert isinstance(json.loads(bundled_path.read_text(encoding="utf-8")), dict)
+
+    custom = tmp_path / "custom.json"
+    custom.write_text("{}", encoding="utf-8")
+    assert resolve_seccomp_opt(str(custom)) == f"seccomp={custom.resolve()}"
+
+    with pytest.raises(SystemExit):
+        resolve_seccomp_opt(str(tmp_path / "does-not-exist.json"))
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("hardware: [unclosed\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        load_master_config(bad_yaml)
+
+    with pytest.raises(SystemExit):
+        parse_memory_reserves({"hardware": {"min_vram_free_mib": -10}})
+    with pytest.raises(SystemExit):
+        parse_memory_reserves({"hardware": {"max_llm_ram_mib": True}})

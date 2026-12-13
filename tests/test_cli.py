@@ -260,3 +260,96 @@ def test_health_timeout_defaults_cli_and_env_validation(monkeypatch, capsys):
         parse_env_positive_float("LLAMA_HANDLER_HEALTH_TIMEOUT", None)
     assert exc.value.code == 1
     assert "invalid LLAMA_HANDLER_HEALTH_TIMEOUT" in capsys.readouterr().err
+
+
+def test_cmd_stop_refuses_busy_and_cmd_reload_detects_missing_model(monkeypatch, capsys):
+    from llama_handler.engines import BusyReport, ModelInfo
+
+    stopped: list[list[str]] = []
+    monkeypatch.setattr(cli, "get_runtime", lambda: "podman")
+    monkeypatch.setattr(
+        cli,
+        "container_info",
+        lambda name: {"State": {"Running": True}, "NetworkSettings": {"Ports": {}}},
+    )
+    monkeypatch.setattr(cli, "check_engine_busy", lambda h, p, e: BusyReport(True, 1, 0, ["m1: 1 active"]))
+    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: stopped.append(list(cmd)))
+
+    parser = build_parser()
+    with pytest.raises(SystemExit) as exc:
+        cli.cmd_stop(parser.parse_args(["stop", "llama-rocm"]))
+    assert exc.value.code == 1
+    assert "refusing to stop busy container" in capsys.readouterr().err
+    assert stopped == []
+
+    cli.cmd_stop(parser.parse_args(["stop", "llama-rocm", "--force"]))
+    assert stopped == [["podman", "stop", "llama-rocm"]]
+
+    # Reload cycle detects model removed from presets.ini after reload (F12)
+    monkeypatch.setattr(cli, "_require_live_engine", lambda args: (8080, "llama"))
+    monkeypatch.setattr(cli, "_prepare_target_config", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(cli, "unload_model", lambda *a, **kw: "unloaded")
+    calls = iter(
+        [
+            [{"id": "gone-model", "status": {"value": "loaded"}}],
+            [{"id": "other-model", "status": {"value": "unloaded"}}],
+        ]
+    )
+    monkeypatch.setattr(cli, "fetch_models_raw", lambda *a, **kw: next(calls))
+    monkeypatch.setattr(
+        cli,
+        "normalize_models",
+        lambda raw, eng: [ModelInfo(id=m["id"], status=m["status"]["value"], engine=eng) for m in raw],
+    )
+    with pytest.raises(SystemExit) as exc2:
+        cli.cmd_reload(parser.parse_args(["reload", "gone-model"]))
+    assert exc2.value.code == 1
+    assert "no longer listed after reload" in capsys.readouterr().err
+
+
+def test_cmd_parallel_radiance_live_and_use_already_running(monkeypatch):
+    updated: list[tuple[str, int, int, str | None]] = []
+    monkeypatch.setattr(cli, "preflight_port_and_engine", lambda h, p: (8080, "radiance"))
+    monkeypatch.setattr(
+        cli,
+        "set_radiance_parallel",
+        lambda h, p, count, model_id=None: (
+            updated.append((h, p, count, model_id)),
+            {"max_in_flight": count},
+        )[1],
+    )
+    parser = build_parser()
+    cli.cmd_parallel(parser.parse_args(["parallel", "6"]))
+    assert updated == [("127.0.0.1", 8080, 6, None)]
+
+    # `use radiance --parallel 5` when already running applies live without restart
+    monkeypatch.setattr(cli, "_ensure_first_run_memory_setup", lambda args: None)
+    monkeypatch.setattr(cli, "_prepare_target_config", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(
+        cli,
+        "container_info",
+        lambda name: {"State": {"Running": True}, "Config": {"Labels": {"llama-handler.port": "8080"}}},
+    )
+    cli.cmd_use(parser.parse_args(["use", "radiance", "--parallel", "5"]))
+    assert updated[-1] == ("127.0.0.1", 8080, 5, None)
+
+
+def test_metrics_missing_pyarrow_clean_error(monkeypatch, capsys):
+    import builtins
+
+    from llama_handler import metrics
+
+    real_import = builtins.__import__
+
+    def block_pyarrow(name, *a, **kw):
+        if name == "pyarrow" or name.startswith("pyarrow."):
+            raise ImportError("no pyarrow")
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", block_pyarrow)
+    with pytest.raises(SystemExit) as exc:
+        metrics._require_pyarrow()
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "llama-handler[metrics]" in err
+    assert "python-pyarrow" in err
