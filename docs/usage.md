@@ -126,7 +126,7 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `engines.py` | Unified llama.cpp & Radiance API adapters, live engine detection, busy/idle checks, status polling |
 | `container.py` | Runtime autodetection (`podman`/`docker`), TCP port/`TIME_WAIT` probe & wait, command builders, idle-gated switching |
 | `hf.py` | `hf` / `huggingface-cli` auth check and detached background downloads (`models add`) |
-| `metrics.py` | llama.cpp & Radiance log parsers, canonical model URI + blob SHA-256, overlap sweep, config snapshots, incremental Parquet I/O |
-| `cli.py` | Argparse tree, first-run setup hook, command dispatch, generated `capabilities`, clean `BrokenPipeError` exit |
+| `metrics/` | Package: `records.py`, `identity.py`, `containers.py`, `redact.py`, `llama_logs.py`, `radiance_logs.py`, `parquet.py`, and `__init__.py` (`collect_metrics`) |
+| `cli/` | Package: `main.py` (argparse + entrypoint), `helpers.py`, `containers.py`, `models.py`, `config_cmd.py`, `metrics_cmd.py`, `hardware_cmd.py` |
 | `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |
 | `templates/` | `presets.ini.j2`, `radiance.yaml.j2` |

@@ -1,0 +1,137 @@
+"""CLI handlers for `capabilities`, `hardware`, and `status`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+
+from llama_handler import __version__
+from llama_handler.cli.helpers import _maybe_load_config
+from llama_handler.common import ENV_VARS, TARGETS, die
+from llama_handler.container import (
+    container_info,
+    get_runtime,
+    host_ports_from_info,
+    image_name_from_info,
+    preflight_port_and_engine,
+)
+from llama_handler.engines import check_engine_busy, fetch_models_raw, normalize_models
+from llama_handler.hardware import detect_hardware, profile_as_dict
+from llama_handler.http_client import api_url
+
+
+def cmd_capabilities(args: argparse.Namespace) -> None:
+    """Generate the overview directly from the argparse tree so it cannot drift."""
+    from llama_handler.cli.main import build_parser
+
+    parser = build_parser()
+    sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    if args.target:
+        subparser = sub_action._name_parser_map.get(args.target)
+        if subparser is None:
+            die(f"unknown command '{args.target}'; run `llama-handler capabilities` for the list")
+        print(subparser.format_help(), end="")
+        return
+
+    print(f"llama-handler {__version__} capabilities:")
+    print()
+    print("Targets (containers / engines):")
+    print("  llama-rocm (alias: rocm)         llama.cpp server on ROCm (/dev/kfd + /dev/dri)")
+    print("  llama-vulkan (alias: vulkan)     llama.cpp server on Vulkan (/dev/dri)")
+    print("  radiance                         Radiance multi-model fleet on ROCm (/dev/kfd + /dev/dri)")
+    print()
+    print("Commands:")
+    help_by_dest = {a.dest: a.help for a in sub_action._choices_actions}
+    printed: set[int] = set()
+    for name, sub in sub_action._name_parser_map.items():
+        if id(sub) in printed:
+            continue
+        printed.add(id(sub))
+        aliases = [n for n, s in sub_action._name_parser_map.items() if s is sub and n != name]
+        label = name + (f" ({', '.join(aliases)})" if aliases else "")
+        print(f"  {label:<32} {help_by_dest.get(name) or ''}")
+    print()
+    print("Global options (usable before or after the subcommand):")
+    for action in parser._actions:
+        if not action.option_strings or isinstance(action, argparse._SubParsersAction):
+            continue
+        if action.dest in {"help", "version"}:
+            continue
+        print(f"  {'/'.join(action.option_strings):<32} {action.help or ''}")
+    print()
+    print("Environment variables (defaults for matching global options):")
+    for name, default, desc in ENV_VARS:
+        print(f"  {name:<26} default: {default}  ({desc})")
+
+
+def cmd_hardware(args: argparse.Namespace) -> None:
+    cfg = _maybe_load_config(args, required=False)
+    override = getattr(args, "hardware_profile", None)
+    if override is None and cfg is not None:
+        hw = cfg.hardware
+    else:
+        try:
+            hw = detect_hardware(override)
+        except ValueError as exc:
+            die(str(exc))
+
+    if args.json:
+        print(json.dumps(profile_as_dict(hw), indent=2))
+        return
+
+    print(f"Hardware profile: {hw.name}")
+    print(f"  Description:      {hw.label}")
+    print(f"  GFX target:       {hw.gfx_target or 'unknown'}")
+    print(f"  Unified memory:   {'yes (APU)' if hw.unified_memory else 'no (discrete VRAM)'}")
+    if hw.vram_mib is not None:
+        print(f"  VRAM detected:    {hw.vram_mib} MiB ({hw.vram_mib / 1024:.1f} GiB)")
+    if hw.ram_mib is not None:
+        print(f"  System RAM:       {hw.ram_mib} MiB ({hw.ram_mib / 1024:.1f} GiB)")
+    print(f"  Default parallel: {hw.default_parallel}")
+    print(f"  Radiance headroom:{hw.radiance_gpu_headroom_mib} MiB  (placement: {hw.radiance_placement})")
+    if hw.llama_extra_env:
+        env_s = ", ".join(f"{k}={v}" for k, v in hw.llama_extra_env.items())
+        print(f"  llama ROCm env:   {env_s}")
+    if hw.notes:
+        print("  Notes:")
+        for note in hw.notes:
+            print(f"    - {note}")
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    rt = get_runtime()
+    print(f"Containers (runtime: {rt}):")
+    for target, cfg in TARGETS.items():
+        name = cfg["container"]
+        info = container_info(name)
+        if not info:
+            print(f"  {target:<13}  {name:<13}  not created  ({cfg['image']})")
+            continue
+        state = info.get("State", {}).get("Status", "unknown")
+        image = image_name_from_info(info, cfg["image"])
+        ports = host_ports_from_info(info)
+        port_note = f"  ports: {', '.join(map(str, ports))}" if ports else ""
+        print(f"  {target:<13}  {name:<13}  {state:<11}  ({image}){port_note}")
+    eff_port, engine = preflight_port_and_engine(args.host, args.port)
+    print(f"\nServer ({api_url(args.host, eff_port, '')}):")
+    if engine is None:
+        print("  unreachable")
+        return
+
+    raw = fetch_models_raw(args.host, eff_port, engine)
+    models = normalize_models(raw, engine)
+    active_states = {"loaded", "resident"}
+    warm_states = {"sleeping", "parked"}
+    active = [m.id for m in models if m.status in active_states]
+    warm = [m for m in models if m.status in warm_states]
+    busy = check_engine_busy(args.host, eff_port, engine)
+
+    busy_str = f", BUSY ({busy.in_flight} in-flight)" if busy.busy else ", idle"
+    warm_str = f", {len(warm)} sleeping/parked" if warm else ""
+    print(
+        f"  reachable [{engine}] ({len(models)} models available, {len(active)} active{warm_str}{busy_str})"
+    )
+    for mid in active:
+        print(f"  active:   {mid}")
+    for m in warm:
+        print(f"  {m.status:<8}: {m.id}")
