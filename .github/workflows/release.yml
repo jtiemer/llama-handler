@@ -36,6 +36,22 @@ jobs:
           uv run ruff check src tests
           uv run pytest -v
 
+      - name: Verify release tag matches pyproject.toml version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          uv run python -c "
+          import os, tomllib
+          from pathlib import Path
+          import llama_handler
+          tag = os.environ['TAG']
+          py_ver = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
+          expected = f'v{py_ver}'
+          assert llama_handler.__version__ == py_ver, f'__version__ ({llama_handler.__version__}) != pyproject ({py_ver})'
+          assert tag == expected, f'release tag {tag!r} does not match pyproject version {expected!r}'
+          print(f'Verified release tag {tag} == pyproject.toml {py_ver}')
+          "
+
       - name: Build sdist & wheel
         run: uv build --out-dir release-dist
 

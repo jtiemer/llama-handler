@@ -133,3 +133,17 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `cli/` | Package: `main.py` (argparse + entrypoint), `helpers.py`, `containers.py`, `models.py`, `config_cmd.py`, `metrics_cmd.py`, `hardware_cmd.py` |
 | `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |
 | `templates/` | `presets.ini.j2`, `radiance.yaml.j2` |
+
+## Versioning & Release Policy
+
+`llama-handler` follows [Semantic Versioning](https://semver.org/):
+
+- **`0.x.y` (pre-1.0):** `0.MINOR.0` marks feature releases (new commands, config sections, or
+  structural refactors); `0.MINOR.PATCH` marks backwards-compatible bug fixes. Minor versions may
+  refine CLI flags or config keys with release notes in [CHANGELOG.md](../CHANGELOG.md).
+- **`1.0.0+`:** once the CLI and `models-config.yaml` schema are declared stable, breaking changes
+  require a major version bump.
+- **Single source of truth:** `pyproject.toml` `[project].version` and `llama_handler.__version__`
+  are verified to match in pytest, and `.github/workflows/release.yml` verifies every `vX.Y.Z`
+  release tag against `pyproject.toml` before building Python wheels, source tarballs, and Arch
+  `.pkg.tar.zst` artifacts.

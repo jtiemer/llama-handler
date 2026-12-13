@@ -1,0 +1,70 @@
+# Changelog
+
+All notable changes to `llama-handler` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`0.x.y` while the CLI and
+config schema evolve; `1.0.0` once declared stable).
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-13
+
+### Added
+- **Consolidated Parquet performance metrics** (`llama-handler metrics`): parses `llama.cpp`
+  (`llama-rocm`, `llama-vulkan`) and `Radiance` container logs into strongly typed Apache Parquet
+  files with incremental watermarks, `--full` dumps, exact overlapping-request concurrency analysis,
+  canonical HF model URIs + O(1) blob SHA-256 identity, and content-addressed YAML config snapshots
+  (#14).
+- **Configurable VRAM & host RAM reserves** (`config memory`, interactive first-run setup): persists
+  `min_vram_free_mib`, `min_ram_free_mib`, and `max_llm_ram_mib` under `hardware:` and enforces them
+  across Radiance, llama.cpp (`fit-target`, `--models-memory-margin`), and container `--memory`
+  limits (#29).
+- **Persistent llama.cpp Web UI settings**: supports `llama.webui:` in `models-config.yaml`
+  (rendered to `llama-webui.json` and mounted via `--webui-config-file`) plus
+  `llama-handler config import-webui <file.json>` (#35).
+- **Isolated Web UI loopback origins & `--no-webui` toggle**: `llama-handler open` (alias `ui`,
+  `--print`) opens `llama.cpp` on `http://127.0.0.1:<port>/` and `Radiance` on
+  `http://localhost:<port>/` to prevent stale browser caches / Service Workers from hijacking across
+  engine switches; adds `--no-webui` CLI flag and `llama.no_webui: true` config option (#34).
+- **Opt-in pi-agent benchmark harness** (`tests/benchmark/`, `docs/benchmark.md`): headless RPC
+  driver for repo-agnostic `code` and paper-agnostic `text` benchmarks with windowed Parquet
+  metrics, deliverable exports under `benchmark/<TIMESTAMP>-{text,coding}/`, raw handoff logs, and
+  fresh-context read-only referee assessments (#46–#50).
+- **Versioning & release hygiene**: `CHANGELOG.md`, documented SemVer policy, version-sync unit
+  test, and tag-to-package version verification in the release workflow (#45).
+
+### Changed
+- **Package modularization**: split monolithic `metrics.py` into `llama_handler.metrics` package
+  (`records`, `identity`, `containers`, `redact`, `llama_logs`, `radiance_logs`, `parquet`) and
+  `cli.py` into `llama_handler.cli` package (`main`, `helpers`, `containers`, `models`,
+  `config_cmd`, `metrics_cmd`, `hardware_cmd`) preserving all public entry points (#43).
+- **Strict 110-char line length**: dropped the `E501` Ruff ignore and wrapped all prose/fixture
+  lines across `src/` and `tests/` (#44).
+- **Documentation & test coverage**: expanded unit test suite and brought all docs to full terse
+  coverage (#31).
+
+### Fixed
+- **Port `TIME_WAIT` bind race & health-gate timeout**: waits cleanly through kernel TCP
+  `TIME_WAIT` on fast engine switches, fails fast on active port listeners, and adds configurable
+  `--health-timeout` / `LLAMA_HANDLER_HEALTH_TIMEOUT` (#30).
+- **CI & Arch packaging**: added SHA-256 Git object format support and `podman` dependency checks
+  in CI and release workflows.
+
+## [0.1.0] - 2026-12-13
+
+### Added
+- Modular PEP 517 Python package (`src/llama_handler/`, `pyproject.toml`, `uv`) with AUR
+  `PKGBUILD` and automated multi-artifact GitHub Release workflow (#28).
+- Multi-engine management across `llama-rocm`, `llama-vulkan`, and `radiance` (ROCm fleet) driven
+  by a single master YAML (`~/.config/llama-handler/models-config.yaml`) with Jinja2-rendered
+  `presets.ini` (mtime-guarded) and `radiance.yaml` (#28).
+- Automatic AMD hardware profile detection (`r9700`, `strix-halo`, `generic`) with Strix Halo
+  unified-memory ROCm tuning (#28).
+- Automatic container runtime detection (`podman` preferred, `docker` fallback) (#13).
+- Detached Hugging Face Hub model downloads via `llama-handler models add <owner/repo>` (#15).
+- Health-gated `create`, `use`, `start`, `restart`, and `update` with fast failure + log tail on
+  container exit (#3, #21).
+- Generated `capabilities` overview from argparse, loopback-first security defaults with explicit
+  `--lan` opt-in, global flags accepted before or after subcommands, `logs`/`restart`/`remove`, and
+  F1–F13 hardening fixes (#1–#12).

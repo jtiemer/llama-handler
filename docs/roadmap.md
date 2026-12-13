@@ -31,9 +31,15 @@ Status 2026-12-06 review findings (F1–F13, archived verbatim in
 - [x] `models add <user/repo>`: Hugging Face download via the `hf` CLI (#15) — `84d57fc`
 - [x] Health-gate `restart` & fail fast on container exit (#21) — `e62f72c`
 
-## Next — tracked as GitHub issues
+## v0.2 — Metrics, memory reserves, modular packages & Web UI hygiene
 
 - [x] Aggregate llama.cpp and Radiance logs into consolidated Parquet performance metrics (#14)
 - [x] Configurable desktop VRAM headroom & system RAM reserves with first-run setup prompt (#29)
 - [x] Mitigate port `TIME_WAIT` bind race on fast engine switching & review health-gate timeout (#30)
 - [x] Audit & expand test suite and bring all documentation to full terse coverage (#31)
+- [x] Split monolithic `metrics.py` and `cli.py` into packages (#43)
+- [x] Enforce 110-char `E501` line-length across `src/` and `tests/` (#44)
+- [x] Persist llama.cpp Web UI settings (`llama.webui` / `config import-webui`) (#35)
+- [x] Isolate Web UI loopback origins (`open`/`ui`) and add `--no-webui` toggle (#34)
+- [x] Add `CHANGELOG.md`, SemVer policy, and release tag version verification (#45)
+- [x] Opt-in pi-agent benchmark harness with deliverable exports & fresh-context referee (#46–#50)
