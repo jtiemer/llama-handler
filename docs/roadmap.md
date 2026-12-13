@@ -24,8 +24,13 @@ Status 2026-12-06 review findings (F1–F13, archived verbatim in
 - [x] Re-resolve model after preset reload (F12, #11) — `34bf866`
 - [x] `restart`/`remove` subcommands, `models --json`, repo hygiene (F13, #12) — `187f936`
 
-## Next — tracked as GitHub issues (design notes inside each)
+## v0.1 — Modular package, Radiance, Strix Halo & runtime support (#28)
 
-- [ ] Auto-detect container runtime, podman preferred / docker fallback (#13)
+- [x] Modular `src/llama_handler/` PEP 517 package (`uv`, `pyproject.toml`), Radiance fleet integration, R9700 / Strix Halo profiles, AUR `PKGBUILD`, CI/release pipeline (#28) — `affc071`, `ff7c55c`
+- [x] Auto-detect container runtime, podman preferred / docker fallback (#13) — `e602654`
+- [x] `models add <user/repo>`: Hugging Face download via the `hf` CLI (#15) — `84d57fc`
+- [x] Health-gate `restart` & fail fast on container exit (#21) — `e62f72c`
+
+## Next — tracked as GitHub issues
+
 - [ ] Aggregate llama.cpp logs into parquet performance metrics (#14)
-- [ ] `models add <user/repo>`: Hugging Face download via the `hf` CLI (#15)
