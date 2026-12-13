@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.resources
+import json
 import os
 import re
 import sys
@@ -17,6 +18,7 @@ import yaml
 from llama_handler.common import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_HF_CACHE,
+    DEFAULT_LLAMA_WEBUI_CONFIG_PATH,
     DEFAULT_PORT,
     DEFAULT_PRESET_REL,
     DEFAULT_RADIANCE_CONFIG_PATH,
@@ -59,6 +61,9 @@ class MasterConfig:
     hf_cache: Path
     presets_path: Path
     radiance_config_path: Path
+    llama_webui_config_path: Path = field(
+        default_factory=lambda: Path(DEFAULT_LLAMA_WEBUI_CONFIG_PATH).expanduser().resolve()
+    )
     memory_reserves: MemoryReserves = field(default_factory=MemoryReserves)
 
 
@@ -304,6 +309,9 @@ def load_master_config(
     rad_cfg_raw = paths_section.get("radiance_config") or DEFAULT_RADIANCE_CONFIG_PATH
     radiance_config_path = Path(rad_cfg_raw).expanduser().resolve()
 
+    webui_cfg_raw = paths_section.get("llama_webui_config") or DEFAULT_LLAMA_WEBUI_CONFIG_PATH
+    llama_webui_config_path = Path(webui_cfg_raw).expanduser().resolve()
+
     reserves = parse_memory_reserves(raw)
 
     return MasterConfig(
@@ -314,6 +322,7 @@ def load_master_config(
         hf_cache=hf_cache,
         presets_path=presets_path,
         radiance_config_path=radiance_config_path,
+        llama_webui_config_path=llama_webui_config_path,
         memory_reserves=reserves,
     )
 
@@ -447,6 +456,113 @@ def render_presets_ini(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(rendered, encoding="utf-8")
     return target, True
+
+
+def get_llama_webui_settings(cfg: MasterConfig) -> dict[str, Any] | None:
+    """Return the validated `llama.webui` dict from master config, or None if unset/empty."""
+    llama_cfg = cfg.raw.get("llama")
+    if not isinstance(llama_cfg, dict):
+        return None
+    if "webui" not in llama_cfg or llama_cfg["webui"] is None:
+        return None
+    webui = llama_cfg["webui"]
+    if not isinstance(webui, dict):
+        die(f"invalid `llama.webui` section in {cfg.path}: expected mapping")
+    return dict(webui) if webui else None
+
+
+def render_llama_webui_json(
+    cfg: MasterConfig,
+    *,
+    force: bool = False,
+) -> tuple[Path | None, bool]:
+    """Render `llama.webui` to `llama-webui.json` for `llama-server --webui-config-file`.
+
+    Returns `(output_path, was_written)` or `(None, False)` when `llama.webui` is unset/empty.
+    """
+    webui = get_llama_webui_settings(cfg)
+    if not webui:
+        return None, False
+
+    target = cfg.llama_webui_config_path
+    rendered = json.dumps(webui, indent=2, ensure_ascii=False) + "\n"
+    if not force and _is_target_newer(target, cfg.path):
+        try:
+            if target.read_text(encoding="utf-8") == rendered:
+                return target, False
+        except OSError:
+            pass
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(rendered, encoding="utf-8")
+    return target, True
+
+
+def import_llama_webui_json(json_path: Path) -> dict[str, Any]:
+    """Load and validate an exported llama.cpp Web UI settings JSON file."""
+    path = json_path.expanduser().resolve()
+    if not path.is_file():
+        die(f"Web UI JSON file not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"invalid JSON in {path}: {exc}")
+    if not isinstance(data, dict) or not data:
+        die(f"Web UI settings file {path} must contain a non-empty JSON object")
+    return data
+
+
+def save_llama_webui_to_yaml(path: Path, webui: dict[str, Any]) -> None:
+    """Persist `llama.webui:` in `models-config.yaml`, preserving surrounding comments."""
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+
+    dumped = yaml.safe_dump({"webui": webui}, sort_keys=False, default_flow_style=False, allow_unicode=True)
+    indented_block = [f"  {ln}" if ln.strip() else ln for ln in dumped.splitlines(keepends=True)]
+
+    llama_start: int | None = None
+    llama_end = len(lines)
+    for i, line in enumerate(lines):
+        if re.match(r"^llama\s*:\s*(?:#.*)?$", line):
+            llama_start = i
+            continue
+        if llama_start is not None and line and not line[0].isspace() and not line.lstrip().startswith("#"):
+            llama_end = i
+            break
+
+    if llama_start is None:
+        suffix = "\n" if text and not text.endswith("\n") else ""
+        path.write_text(text + f"{suffix}llama:\n" + "".join(indented_block), encoding="utf-8")
+        return
+
+    # Find an existing `  webui:` child block inside `llama:` (indent == 2).
+    block = lines[llama_start:llama_end]
+    webui_start: int | None = None
+    webui_end = len(block)
+    for i in range(1, len(block)):
+        ln = block[i]
+        if re.match(r"^  webui\s*:\s*(?:#.*)?$", ln):
+            webui_start = i
+            continue
+        if webui_start is not None:
+            stripped = ln.lstrip()
+            if stripped and not stripped.startswith("#"):
+                indent = len(ln) - len(stripped)
+                if indent <= 2:
+                    webui_end = i
+                    break
+
+    if webui_start is not None:
+        new_block = block[:webui_start] + indented_block + block[webui_end:]
+    else:
+        insert_at = len(block)
+        while insert_at > 1 and not block[insert_at - 1].strip():
+            insert_at -= 1
+        if block and insert_at > 0 and not block[insert_at - 1].endswith("\n"):
+            block[insert_at - 1] += "\n"
+        new_block = block[:insert_at] + indented_block + block[insert_at:]
+
+    path.write_text("".join(lines[:llama_start] + new_block + lines[llama_end:]), encoding="utf-8")
 
 
 def resolve_hf_model_path(hf_cache: Path, relative_or_repo: str) -> str:

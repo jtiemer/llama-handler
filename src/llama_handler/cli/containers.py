@@ -14,7 +14,7 @@ from llama_handler.cli.helpers import (
     _prepare_target_config,
 )
 from llama_handler.common import DEFAULT_PORT, TARGETS, die, resolve_target, run_cmd
-from llama_handler.config import get_radiance_image
+from llama_handler.config import get_llama_webui_settings, get_radiance_image
 from llama_handler.container import (
     build_llama_create_cmd,
     build_radiance_create_cmd,
@@ -79,6 +79,11 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
         else:
             eff_margin = None
         mem_limit_mib = _effective_mem_limit_mib(args, cfg, hw)
+        webui_cfg_path = (
+            cfg.llama_webui_config_path
+            if cfg is not None and get_llama_webui_settings(cfg) is not None
+            else None
+        )
         cmd = build_llama_create_cmd(
             target,
             port=args.port,
@@ -91,6 +96,7 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
             restart=getattr(args, "restart", None),
             hardware=hw,
             memory_limit_mib=mem_limit_mib,
+            webui_config_path=webui_cfg_path,
         )
         image_label = tcfg["image"]
 

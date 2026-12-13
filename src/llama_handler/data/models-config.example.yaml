@@ -41,6 +41,8 @@ paths:
   presets_file: presets.ini
   # Output path for generated Radiance fleet YAML
   radiance_config: ~/.config/llama-handler/generated/radiance.yaml
+  # Output path for generated llama.cpp Web UI JSON (mounted when llama.webui is set)
+  llama_webui_config: ~/.config/llama-handler/generated/llama-webui.json
 
 # Global defaults for llama.cpp (`[*]`) section in presets.ini
 llama:
@@ -56,6 +58,13 @@ llama:
     strix-halo:
       # Unified memory APUs have plenty of RAM for larger default context
       ctx-size: 131072
+  # Optional persistent llama.cpp Web UI settings (rendered to llama-webui.json and
+  # passed via --webui-config-file). Populate manually or with:
+  #   llama-handler config import-webui /path/to/exported-settings.json
+  # webui:
+  #   showThoughtInProgress: true
+  #   theme: dark
+  #   systemMessage: ""
 
 # Global Radiance fleet settings (merged into generated radiance.yaml)
 radiance:

@@ -392,7 +392,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_par.set_defaults(func=cmd_parallel)
 
     p_cfg = sub.add_parser(
-        "config", parents=[common], help="Manage master models-config.yaml (init, memory, render, scan, show)"
+        "config",
+        parents=[common],
+        help="Manage master models-config.yaml (init, memory, render, import-webui, scan, show)",
     )
     cfg_sub = p_cfg.add_subparsers(dest="config_action", required=True)
 
@@ -462,6 +464,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--force", action="store_true", help="Overwrite even if target is newer than master YAML"
     )
     p_cfg_render.set_defaults(func=cmd_config)
+
+    p_cfg_import_webui = cfg_sub.add_parser(
+        "import-webui",
+        parents=[common],
+        help="Import an exported llama.cpp Web UI JSON file into llama.webui in models-config.yaml",
+    )
+    p_cfg_import_webui.add_argument("json_file", help="Path to exported llama.cpp Web UI settings JSON")
+    p_cfg_import_webui.set_defaults(func=cmd_config)
 
     p_cfg_scan = cfg_sub.add_parser(
         "scan", parents=[common], help="Scan HF cache and show discovered models and compatible engines"

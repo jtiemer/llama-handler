@@ -10,10 +10,14 @@ from llama_handler.cli.helpers import _ensure_first_run_memory_setup, _is_intera
 from llama_handler.cli.models import _cmd_models_scan
 from llama_handler.common import DEFAULT_RADIANCE_API_KEY_ENV, die
 from llama_handler.config import (
+    get_llama_webui_settings,
+    import_llama_webui_json,
     load_master_config,
     prompt_memory_reserves,
+    render_llama_webui_json,
     render_presets_ini,
     render_radiance_yaml,
+    save_llama_webui_to_yaml,
     save_memory_reserves_to_yaml,
 )
 from llama_handler.engines import get_radiance_api_key
@@ -107,6 +111,24 @@ def cmd_config(args: argparse.Namespace) -> None:
             )
         return
 
+    if action == "import-webui":
+        dest = Path(args.config).expanduser().resolve()
+        if not dest.is_file():
+            die(f"master config not found: {dest} (run `llama-handler config init` first)")
+        webui_data = import_llama_webui_json(Path(args.json_file))
+        save_llama_webui_to_yaml(dest, webui_data)
+        cfg = load_master_config(
+            dest,
+            hf_cache_override=args.hf_cache,
+            preset_file_override=args.preset_file,
+            hardware_override=getattr(args, "hardware_profile", None),
+        )
+        webui_path, _ = render_llama_webui_json(cfg, force=True)
+        print(f"Imported {len(webui_data)} Web UI setting(s) into {dest}")
+        if webui_path is not None:
+            print(f"Rendered llama.cpp Web UI config: {webui_path}")
+        return
+
     _ensure_first_run_memory_setup(args)
     cfg = load_master_config(
         args.config,
@@ -133,6 +155,8 @@ def cmd_config(args: argparse.Namespace) -> None:
         print(f"Max LLM RAM:      {max_cfg_s}  (effective container cap: {cap_s})")
         print(f"HF cache:         {cfg.hf_cache}")
         print(f"presets.ini path: {cfg.presets_path}")
+        if get_llama_webui_settings(cfg) is not None:
+            print(f"llama-webui.json: {cfg.llama_webui_config_path}")
         print(f"radiance.yaml:    {cfg.radiance_config_path}")
         models = cfg.raw.get("models") or {}
         print(f"Configured models ({len(models)}):")
@@ -155,6 +179,10 @@ def cmd_config(args: argparse.Namespace) -> None:
                 else "up-to-date (presets.ini newer than master YAML; use --force to overwrite)"
             )
             print(f"presets.ini:   {p} ({note})")
+            wp, w_wrote = render_llama_webui_json(cfg, force=args.force)
+            if wp is not None:
+                w_note = "written" if w_wrote else "up-to-date"
+                print(f"llama-webui:   {wp} ({w_note})")
         if which in {"all", "radiance"}:
             api_key_env = DEFAULT_RADIANCE_API_KEY_ENV if get_radiance_api_key() else None
             p, wrote = render_radiance_yaml(

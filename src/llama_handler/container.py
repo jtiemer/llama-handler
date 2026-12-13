@@ -328,6 +328,7 @@ def build_llama_create_cmd(
     restart: str | None = None,
     hardware: HardwareProfile | None = None,
     memory_limit_mib: int | None = None,
+    webui_config_path: Path | None = None,
     runtime: str | None = None,
 ) -> list[str]:
     """Build `<runtime> run -d ...` argv for `llama-rocm` or `llama-vulkan`."""
@@ -362,6 +363,11 @@ def build_llama_create_cmd(
     if memory_limit_mib is not None and memory_limit_mib > 0:
         cmd.extend(["--memory", f"{memory_limit_mib}m"])
 
+    if webui_config_path is not None:
+        cmd.extend(
+            ["-v", f"{webui_config_path.expanduser().resolve()}:/etc/llama-handler/llama-webui.json:ro"]
+        )
+
     cmd.extend(
         [
             "-v",
@@ -375,6 +381,8 @@ def build_llama_create_cmd(
             "0.0.0.0",  # noqa: S104 - container-internal bind; host port is 127.0.0.1 unless --lan
         ]
     )
+    if webui_config_path is not None:
+        cmd.extend(["--webui-config-file", "/etc/llama-handler/llama-webui.json"])
     if lan:
         print(
             "Warning: --lan binds the API to 0.0.0.0; llama-server has no API authentication.",

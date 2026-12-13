@@ -20,6 +20,7 @@ from llama_handler.config import (
     has_memory_reserves_configured,
     load_master_config,
     prompt_memory_reserves,
+    render_llama_webui_json,
     render_presets_ini,
     render_radiance_yaml,
     save_memory_reserves_to_yaml,
@@ -144,6 +145,9 @@ def _prepare_target_config(
                 f"Rendered llama.cpp presets: {preset_path} "
                 f"(profile={cfg.hardware.name}, parallel={cfg.parallel})"
             )
+        webui_path, webui_wrote = render_llama_webui_json(cfg, force=force_render)
+        if webui_wrote and webui_path is not None:
+            print(f"Rendered llama.cpp Web UI config: {webui_path}")
         return cfg, preset_path
 
     # Legacy fallback when no master YAML exists yet: require presets.ini on disk.

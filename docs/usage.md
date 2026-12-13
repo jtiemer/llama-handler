@@ -60,6 +60,7 @@ On the first interactive TTY invocation of `use`, `create`, `start`, `config ren
 ### Jinja2 Rendering & Hardware Overrides
 
 - **`presets.ini`** (`~/.cache/huggingface/presets.ini`): Written with a do-not-edit banner. **Mtime guard**: skipped if `mtime(presets.ini) >= mtime(models-config.yaml)` unless `--force-render`, `config render --force`, or `--parallel` is passed.
+- **`llama-webui.json`** (`~/.config/llama-handler/generated/llama-webui.json`): Rendered when `llama.webui:` is set in `models-config.yaml` (or imported via `llama-handler config import-webui <file.json>`), bind-mounted read-only at `/etc/llama-handler/llama-webui.json`, and passed to `llama-server` via `--webui-config-file`.
 - **`radiance.yaml`** (`~/.config/llama-handler/generated/radiance.yaml`): Mounted read-only at `/etc/radiance/radiance.yaml`. Model path shorthands:
   - `hf:<owner>/<repo>:<file>` / `hf:<owner>/<repo>` → resolves latest snapshot under `hf_cache/hub/models--...` to `/models/...`
   - `hf_hub:<rel>` → `/models/<rel>` · `/models/...` → verbatim
@@ -110,7 +111,8 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 |---|---|
 | `config init [--force] [-y] [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]` | Writes skeleton `models-config.yaml` and runs memory reserve setup (unless `-y`/non-TTY). |
 | `config memory [-y] [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]` | Updates memory reserves in `models-config.yaml` preserving comments. |
-| `config render [--engine all\|llama\|radiance] [--parallel N] [--lan] [--force]` | Renders `presets.ini` and/or `radiance.yaml` on demand. |
+| `config render [--engine all\|llama\|radiance] [--parallel N] [--lan] [--force]` | Renders `presets.ini`, `llama-webui.json` (if configured), and/or `radiance.yaml` on demand. |
+| `config import-webui <file.json>` | Imports an exported llama.cpp Web UI settings JSON into `llama.webui` in `models-config.yaml` and renders `llama-webui.json`. |
 | `config scan [--json]` | Alias for `models --scan`. |
 | `config show` | Prints resolved config paths, hardware profile, parallelism, VRAM/RAM reserves, effective container RAM cap, and configured models. |
 | `metrics [target] [--out DIR] [--full] [--json]` | Incremental (or `--full`) request + error Parquet metrics across all existing containers (or one target) with content-addressed config snapshots. Requires `pyarrow`. See [metrics.md](metrics.md). |

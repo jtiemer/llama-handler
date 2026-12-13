@@ -261,3 +261,69 @@ def test_seccomp_resolution_and_invalid_config_errors(tmp_path: Path):
         parse_memory_reserves({"hardware": {"min_vram_free_mib": -10}})
     with pytest.raises(SystemExit):
         parse_memory_reserves({"hardware": {"max_llm_ram_mib": True}})
+
+
+def test_llama_webui_render_and_import_persistence(tmp_path: Path):
+    import json
+
+    import pytest
+
+    from llama_handler.config import (
+        import_llama_webui_json,
+        render_llama_webui_json,
+        save_llama_webui_to_yaml,
+    )
+
+    hf_cache = tmp_path / "hf"
+    rad_cfg = tmp_path / "radiance.yaml"
+    webui_out = tmp_path / "generated" / "llama-webui.json"
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        "# header comment\n"
+        "version: 1\n"
+        f"paths:\n  hf_cache: {hf_cache}\n  radiance_config: {rad_cfg}\n"
+        f"  llama_webui_config: {webui_out}\n"
+        "llama:\n"
+        "  # keep this comment\n"
+        "  defaults:\n"
+        "    ctx-size: 65536\n",
+        encoding="utf-8",
+    )
+
+    # Without llama.webui, nothing is rendered.
+    cfg = load_master_config(cfg_path)
+    out_p, wrote = render_llama_webui_json(cfg)
+    assert (out_p, wrote) == (None, False)
+    assert not webui_out.exists()
+
+    # Import an exported Web UI JSON file and persist into YAML preserving comments.
+    exported = tmp_path / "exported.json"
+    exported.write_text(json.dumps({"theme": "dark", "showThoughtInProgress": True}), encoding="utf-8")
+    imported = import_llama_webui_json(exported)
+    save_llama_webui_to_yaml(cfg_path, imported)
+
+    text = cfg_path.read_text(encoding="utf-8")
+    assert "# header comment" in text
+    assert "# keep this comment" in text
+
+    cfg2 = load_master_config(cfg_path)
+    out_p2, wrote2 = render_llama_webui_json(cfg2)
+    assert out_p2 == webui_out.resolve()
+    assert wrote2 is True
+    assert json.loads(webui_out.read_text(encoding="utf-8")) == {
+        "theme": "dark",
+        "showThoughtInProgress": True,
+    }
+
+    # Updating llama.webui replaces the previous block cleanly.
+    save_llama_webui_to_yaml(cfg_path, {"theme": "light"})
+    cfg3 = load_master_config(cfg_path)
+    _, wrote3 = render_llama_webui_json(cfg3, force=True)
+    assert wrote3 is True
+    assert json.loads(webui_out.read_text(encoding="utf-8")) == {"theme": "light"}
+
+    # Invalid JSON / non-object rejected cleanly.
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        import_llama_webui_json(bad_json)
