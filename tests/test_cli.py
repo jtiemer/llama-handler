@@ -365,3 +365,32 @@ def test_metrics_missing_pyarrow_clean_error(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "llama-handler[metrics]" in err
     assert "python-pyarrow" in err
+
+
+def test_config_import_webui_cli(tmp_path: Path, capsys):
+    import json
+
+    import yaml
+
+    cfg_path = tmp_path / "models-config.yaml"
+    webui_out = tmp_path / "generated" / "llama-webui.json"
+    cfg_path.write_text(
+        f"version: 1\npaths:\n  llama_webui_config: {webui_out}\nllama:\n  defaults:\n    ctx-size: 8192\n",
+        encoding="utf-8",
+    )
+    exported = tmp_path / "ui-settings.json"
+    exported.write_text(json.dumps({"theme": "dark", "systemMessage": "be concise"}), encoding="utf-8")
+
+    parser = build_parser()
+    args = parser.parse_args(["config", "import-webui", str(exported), "--config", str(cfg_path)])
+    cli.cmd_config(args)
+
+    out = capsys.readouterr().out
+    assert "Imported 2 Web UI setting(s)" in out
+    assert webui_out.is_file()
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert raw["llama"]["webui"] == {"theme": "dark", "systemMessage": "be concise"}
+    assert json.loads(webui_out.read_text(encoding="utf-8")) == {
+        "theme": "dark",
+        "systemMessage": "be concise",
+    }

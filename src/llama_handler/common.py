@@ -57,6 +57,7 @@ DEFAULT_CONFIG_PATH = os.environ.get(
     str(_XDG_CONFIG_HOME / "llama-handler" / "models-config.yaml"),
 )
 DEFAULT_RADIANCE_CONFIG_PATH = str(_XDG_CONFIG_HOME / "llama-handler" / "generated" / "radiance.yaml")
+DEFAULT_LLAMA_WEBUI_CONFIG_PATH = str(_XDG_CONFIG_HOME / "llama-handler" / "generated" / "llama-webui.json")
 DEFAULT_RADIANCE_IMAGE = os.environ.get(
     "RADIANCE_IMAGE",
     "docker.io/stilldeadcode/radiance:latest",
