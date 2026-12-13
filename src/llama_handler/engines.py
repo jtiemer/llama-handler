@@ -46,6 +46,21 @@ def get_radiance_api_key() -> str | None:
     return key or None
 
 
+def engine_webui_url(host: str, port: int, engine: str) -> str:
+    """Return a browser Web UI URL using distinct loopback origins per engine.
+
+    Browsers isolate HTTP caches and Service Workers by origin. Serving
+    llama.cpp on ``http://127.0.0.1:<port>/`` and Radiance on
+    ``http://localhost:<port>/`` prevents stale llama.cpp Service Workers from
+    hijacking Radiance's dashboard when switching engines on a shared port.
+    """
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        ui_host = "localhost" if engine == "radiance" else "127.0.0.1"
+    else:
+        ui_host = host
+    return f"http://{ui_host}:{port}/"
+
+
 def detect_live_engine(
     host: str,
     port: int,

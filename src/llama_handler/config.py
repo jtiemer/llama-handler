@@ -458,6 +458,16 @@ def render_presets_ini(
     return target, True
 
 
+def get_llama_no_webui(cfg: MasterConfig | None) -> bool:
+    """Return True if `llama.no_webui` (or `llama.no-webui`) is enabled in master config."""
+    if cfg is None:
+        return False
+    llama_cfg = cfg.raw.get("llama")
+    if not isinstance(llama_cfg, dict):
+        return False
+    return bool(llama_cfg.get("no_webui") or llama_cfg.get("no-webui"))
+
+
 def get_llama_webui_settings(cfg: MasterConfig) -> dict[str, Any] | None:
     """Return the validated `llama.webui` dict from master config, or None if unset/empty."""
     llama_cfg = cfg.raw.get("llama")

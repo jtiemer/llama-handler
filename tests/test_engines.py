@@ -232,3 +232,11 @@ def test_load_unload_and_wait_for_status(monkeypatch):
     monkeypatch.setattr(engines, "try_api", lambda *a, **kw: {"models": [{"id": "m", "state": "failed"}]})
     with pytest.raises(SystemExit):
         engines.wait_for_status("127.0.0.1", 8080, "radiance", "m", {"resident"}, timeout=5.0)
+
+
+def test_engine_webui_url_isolates_loopback_origins():
+    assert engines.engine_webui_url("127.0.0.1", 8080, "llama") == "http://127.0.0.1:8080/"
+    assert engines.engine_webui_url("127.0.0.1", 8080, "radiance") == "http://localhost:8080/"
+    assert engines.engine_webui_url("localhost", 8080, "llama") == "http://127.0.0.1:8080/"
+    assert engines.engine_webui_url("localhost", 9090, "radiance") == "http://localhost:9090/"
+    assert engines.engine_webui_url("192.168.1.50", 8080, "radiance") == "http://192.168.1.50:8080/"

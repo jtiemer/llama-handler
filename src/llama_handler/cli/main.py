@@ -20,7 +20,7 @@ from llama_handler.cli.containers import (
     cmd_update,
     cmd_use,
 )
-from llama_handler.cli.hardware_cmd import cmd_capabilities, cmd_hardware, cmd_status
+from llama_handler.cli.hardware_cmd import cmd_capabilities, cmd_hardware, cmd_open, cmd_status
 from llama_handler.cli.metrics_cmd import cmd_metrics
 from llama_handler.cli.models import cmd_load, cmd_models, cmd_parallel, cmd_reload, cmd_unload
 from llama_handler.common import (
@@ -134,6 +134,11 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         help="Radiance seccomp profile: unconfined, bundled, or absolute JSON path",
     )
     p.add_argument(
+        "--no-webui",
+        action="store_true",
+        help=f"Disable llama.cpp's built-in Web UI (--no-webui){suffix}",
+    )
+    p.add_argument(
         "--extra",
         action="append",
         default=[],
@@ -189,6 +194,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show all containers (llama-rocm, llama-vulkan, radiance) and live server status",
     )
     p_stat.set_defaults(func=cmd_status)
+
+    p_open = sub.add_parser(
+        "open",
+        aliases=["ui"],
+        parents=[common],
+        help="Open active engine's Web UI using an isolated loopback origin (avoids SW/cache hijack)",
+    )
+    p_open.add_argument(
+        "--print",
+        dest="print_only",
+        action="store_true",
+        help="Print the isolated Web UI URL without launching a browser",
+    )
+    p_open.set_defaults(func=cmd_open)
 
     p_use = sub.add_parser(
         "use",

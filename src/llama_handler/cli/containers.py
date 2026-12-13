@@ -14,7 +14,7 @@ from llama_handler.cli.helpers import (
     _prepare_target_config,
 )
 from llama_handler.common import DEFAULT_PORT, TARGETS, die, resolve_target, run_cmd
-from llama_handler.config import get_llama_webui_settings, get_radiance_image
+from llama_handler.config import get_llama_no_webui, get_llama_webui_settings, get_radiance_image
 from llama_handler.container import (
     build_llama_create_cmd,
     build_radiance_create_cmd,
@@ -26,7 +26,12 @@ from llama_handler.container import (
     stop_other_running_targets,
     wait_for_port_free,
 )
-from llama_handler.engines import check_engine_busy, set_radiance_parallel, wait_for_server
+from llama_handler.engines import (
+    check_engine_busy,
+    engine_webui_url,
+    set_radiance_parallel,
+    wait_for_server,
+)
 from llama_handler.hardware import DEFAULT_MIN_VRAM_FREE_MIB, detect_hardware
 
 
@@ -79,9 +84,10 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
         else:
             eff_margin = None
         mem_limit_mib = _effective_mem_limit_mib(args, cfg, hw)
+        no_webui = bool(getattr(args, "no_webui", False) or get_llama_no_webui(cfg))
         webui_cfg_path = (
             cfg.llama_webui_config_path
-            if cfg is not None and get_llama_webui_settings(cfg) is not None
+            if not no_webui and cfg is not None and get_llama_webui_settings(cfg) is not None
             else None
         )
         cmd = build_llama_create_cmd(
@@ -97,6 +103,7 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
             hardware=hw,
             memory_limit_mib=mem_limit_mib,
             webui_config_path=webui_cfg_path,
+            no_webui=no_webui,
         )
         image_label = tcfg["image"]
 
@@ -105,6 +112,8 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
     run_cmd(cmd)
     _wait_healthy_or_die(name, args.host, args.port, timeout=_health_timeout_for(target, args))
     print(f"Container '{name}' ({target}) started on http://{args.host}:{args.port}")
+    if tcfg["engine"] == "radiance" or not bool(getattr(args, "no_webui", False) or get_llama_no_webui(cfg)):
+        print(f"Web UI: {engine_webui_url(args.host, args.port, tcfg['engine'])}")
 
 
 def _wait_healthy_or_die(name: str, host: str, port: int, timeout: float = 30.0) -> None:
@@ -273,6 +282,8 @@ def _ignored_update_replay_flags(args: argparse.Namespace) -> list[str]:
         ignored.append("--gpu")
     if getattr(args, "seccomp", None) is not None:
         ignored.append("--seccomp")
+    if getattr(args, "no_webui", False):
+        ignored.append("--no-webui")
     if getattr(args, "extra", None):
         ignored.append("--extra")
     if getattr(args, "port", DEFAULT_PORT) != DEFAULT_PORT:
