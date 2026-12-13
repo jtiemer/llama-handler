@@ -51,7 +51,8 @@ _LLAMA_TOTAL_RE = re.compile(r"total time\s*=\s*(?P<ms>[0-9.]+)\s*ms\s*/\s*(?P<t
 _LLAMA_GRAPHS_REUSED_RE = re.compile(r"graphs reused\s*=\s*(?P<n>\d+)")
 _LLAMA_GRAPH_REALLOCS_RE = re.compile(r"graph reallocs\s*=\s*(?P<same>\d+)\s*/\s*(?P<changed>\d+)")
 _LLAMA_DRAFT_ACCEPT_RE = re.compile(
-    r"draft acceptance\s*=\s*(?P<rate>[0-9.]+)\s*\(\s*(?P<acc>\d+)\s*accepted\s*/\s*(?P<gen>\d+)\s*generated\)"
+    r"draft acceptance\s*=\s*(?P<rate>[0-9.]+)\s*"
+    r"\(\s*(?P<acc>\d+)\s*accepted\s*/\s*(?P<gen>\d+)\s*generated\)"
     r"(?:,\s*mean len\s*=\s*(?P<mlen>[0-9.]+))?"
 )
 _LLAMA_RELEASE_RE = re.compile(

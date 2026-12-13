@@ -82,7 +82,8 @@ PROFILES: dict[str, HardwareProfile] = {
         llama_extra_env={},
         notes=(
             "Discrete 32 GiB RDNA4 card; Radiance uses libr4d automatically.",
-            "For Qwen4-35B-A3B on 32 GiB VRAM, keep PLE/n-gram table in host RAM (override-tensor / auto placement).",
+            "For Qwen4-35B-A3B on 32 GiB VRAM, keep PLE/n-gram table in host RAM "
+            "(override-tensor / auto placement).",
         ),
     ),
     "strix-halo": HardwareProfile(
@@ -114,9 +115,12 @@ PROFILES: dict[str, HardwareProfile] = {
             "GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1",
         },
         notes=(
-            "Unified-memory APU (gfx1151): Radiance loads libhalo and charges GPU + pinned host pools to one RAM ledger.",
-            "For llama.cpp on Strix Halo, Vulkan (`llama-vulkan`) or ROCm with unified memory / GTT kernel params (amdgpu.gttsize / ttm.pages_limit) are supported.",
-            "Do not offload tensors to CPU on unified memory (`override-tensor` / `expert_tiered` host pools copy RAM to RAM).",
+            "Unified-memory APU (gfx1151): Radiance loads libhalo and charges "
+            "GPU + pinned host pools to one RAM ledger.",
+            "For llama.cpp on Strix Halo, Vulkan (`llama-vulkan`) or ROCm with unified memory "
+            "/ GTT kernel params (amdgpu.gttsize / ttm.pages_limit) are supported.",
+            "Do not offload tensors to CPU on unified memory "
+            "(`override-tensor` / `expert_tiered` host pools copy RAM to RAM).",
         ),
     ),
     "generic": HardwareProfile(

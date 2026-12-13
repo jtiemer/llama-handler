@@ -239,7 +239,8 @@ def compute_request_overlaps(records: list[MetricRecord]) -> None:
             events.append((max(s_i, s_j), 1))
             events.append((min(e_i, e_j), -1))
 
-        # Process ends (-1) before starts (+1) at identical timestamps so back-to-back requests aren't counted as concurrent.
+        # Process ends (-1) before starts (+1) at identical timestamps so back-to-back
+        # requests aren't counted as concurrent.
         events.sort(key=lambda ev: (ev[0], ev[1]))
         active_now = 0
         peak = 1

@@ -18,7 +18,9 @@ class ModelInfo:
     """Normalized model status row across llama.cpp and Radiance."""
 
     id: str
-    status: str  # llama: loaded/sleeping/unloaded/loading/failed; radiance: resident/parked/cold/loading/waiting/failed
+    # llama: loaded/sleeping/unloaded/loading/failed
+    # radiance: resident/parked/cold/loading/waiting/failed
+    status: str
     engine: str  # "llama" | "radiance"
     source: str = "-"
     sidecars: list[str] = field(default_factory=list)

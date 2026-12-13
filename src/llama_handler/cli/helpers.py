@@ -141,7 +141,8 @@ def _prepare_target_config(
         )
         if wrote:
             print(
-                f"Rendered llama.cpp presets: {preset_path} (profile={cfg.hardware.name}, parallel={cfg.parallel})"
+                f"Rendered llama.cpp presets: {preset_path} "
+                f"(profile={cfg.hardware.name}, parallel={cfg.parallel})"
             )
         return cfg, preset_path
 

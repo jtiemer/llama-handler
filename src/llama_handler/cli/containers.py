@@ -1,4 +1,4 @@
-"""CLI handlers for container lifecycle commands (`create`, `use`, `start`, `stop`, `restart`, `remove`, `logs`, `update`)."""
+"""CLI handlers for container lifecycle commands."""
 
 from __future__ import annotations
 

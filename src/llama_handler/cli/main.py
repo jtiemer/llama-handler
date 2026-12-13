@@ -87,7 +87,10 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         "-P",
         type=int,
         default=None,
-        help=f"Client parallelism (llama `parallel` / Radiance `max-num-seqs`; default from hardware profile){suffix}",
+        help=(
+            "Client parallelism (llama `parallel` / Radiance `max-num-seqs`; "
+            f"default from hardware profile){suffix}"
+        ),
     )
     p.add_argument(
         "--models-max",
@@ -99,7 +102,10 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         "--memory-margin",
         type=int,
         default=None,
-        help=f"llama.cpp --models-memory-margin in MiB (default: hardware.min_vram_free_mib on discrete GPUs; 0 to disable){suffix}",
+        help=(
+            "llama.cpp --models-memory-margin in MiB "
+            f"(default: hardware.min_vram_free_mib on discrete GPUs; 0 to disable){suffix}"
+        ),
     )
     p.add_argument(
         "--max-ram-gb",
@@ -188,7 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
         "use",
         aliases=["switch"],
         parents=[common],
-        help="Switch to llama-rocm, llama-vulkan, or radiance (stops other engine if idle, creates if needed)",
+        help=(
+            "Switch to llama-rocm, llama-vulkan, or radiance (stops other engine if idle, creates if needed)"
+        ),
     )
     p_use.add_argument(
         "target",
@@ -278,7 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_metrics.add_argument(
         "--full",
         action="store_true",
-        help="Write a full dump from earliest logs to now (`inference_metrics_full_<UTC>.parquet`, excluded from incremental watermarks)",
+        help=(
+            "Write a full dump from earliest logs to now "
+            "(`inference_metrics_full_<UTC>.parquet`, excluded from incremental watermarks)"
+        ),
     )
     p_metrics.add_argument("--json", action="store_true", help="Print collection summary as JSON")
     p_metrics.set_defaults(func=cmd_metrics)

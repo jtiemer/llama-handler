@@ -178,10 +178,16 @@ for line in sys.stdin:
         sys.stdout.write(json.dumps({"type": "message_end", "blob": "x" * 200_000}) + "\\n")
         sys.stdout.write(json.dumps({"type": "extension_error", "error": "minor warn"}) + "\\n")
         sys.stdout.write(json.dumps({"type": "agent_settled", "aborted": False}) + "\\n")
-        sys.stdout.write(json.dumps({"id": rid, "type": "response", "command": "prompt", "success": True}) + "\\n")
+        sys.stdout.write(
+            json.dumps({"id": rid, "type": "response", "command": "prompt", "success": True}) + "\\n"
+        )
         sys.stdout.flush()
     elif req["type"] == "get_session_stats":
-        sys.stdout.write(json.dumps({"id": rid, "type": "response", "success": True, "data": {"contextUsage": {"tokens": 12345}}}) + "\\n")
+        payload = {
+            "id": rid, "type": "response", "success": True,
+            "data": {"contextUsage": {"tokens": 12345}},
+        }
+        sys.stdout.write(json.dumps(payload) + "\\n")
         sys.stdout.flush()
 """,
         encoding="utf-8",
@@ -583,7 +589,11 @@ def test_export_code_artifacts_extracts_handoffs_and_raw_assessments(tmp_path: P
                         "content": [
                             {
                                 "type": "text",
-                                "text": "VERDICT: REWORK\n**Good:** Clean test.\n**Bad:** 1. Off-by-one at parser.py:42.",
+                                "text": (
+                                    "VERDICT: REWORK\n"
+                                    "**Good:** Clean test.\n"
+                                    "**Bad:** 1. Off-by-one at parser.py:42."
+                                ),
                             }
                         ],
                     }

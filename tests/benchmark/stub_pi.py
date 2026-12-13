@@ -92,14 +92,20 @@ def _events_for_turn() -> None:
                                 {
                                     "agent": "worker",
                                     "status": "completed",
-                                    "task": "# Subagent handoff — T2.1: Stub task\n\nImplement T2.1 in worktree.",
+                                    "task": (
+                                        "# Subagent handoff — T2.1: Stub task\n\nImplement T2.1 in worktree."
+                                    ),
                                     "messages": [
                                         {
                                             "role": "assistant",
                                             "content": [
                                                 {
                                                     "type": "text",
-                                                    "text": "1. STATUS: DONE\n2. Changes: stub edit\n3. Verification: pytest passed",
+                                                    "text": (
+                                                        "1. STATUS: DONE\n"
+                                                        "2. Changes: stub edit\n"
+                                                        "3. Verification: pytest passed"
+                                                    ),
                                                 }
                                             ],
                                         }
