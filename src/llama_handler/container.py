@@ -272,7 +272,7 @@ def build_radiance_create_cmd(
             file=sys.stderr,
         )
 
-    hub_path = str((hf_cache.expanduser().resolve() / "hub"))
+    hub_path = str(hf_cache.expanduser().resolve() / "hub")
     rad_cfg_path = str(radiance_config.expanduser().resolve())
     data_dir = str(bundled_data_path("gemma3.jinja").parent.resolve())
 

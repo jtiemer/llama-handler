@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.resources
 import json
 import os
@@ -56,7 +57,6 @@ from llama_handler.engines import (
 )
 from llama_handler.hardware import PROFILES, detect_hardware, profile_as_dict
 from llama_handler.http_client import api_url
-
 
 # ---------------------------------------------------------------------------
 # Helpers for loading / rendering config on demand
@@ -964,8 +964,6 @@ def main(argv: list[str] | None = None) -> None:
         args.func(args)
     except BrokenPipeError:
         # Clean exit when output is piped to `head`, `less`, etc.
-        try:
+        with contextlib.suppress(OSError):
             sys.stdout.close()
-        except OSError:
-            pass
         os._exit(0)

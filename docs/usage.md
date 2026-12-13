@@ -1,136 +1,160 @@
 # Usage
 
-Detailed command reference and internals. Quickstart: [../README.md](../README.md).
-Platform/runtime support: [compatibility.md](compatibility.md).
+Detailed command reference, configuration schema, and package architecture.
+Quickstart: [../README.md](../README.md).
+Hardware & platform matrix: [compatibility.md](compatibility.md).
 
 ## Install
 
-- Python 3.10+ (developed on 3.14), [podman](https://podman.io), no third-party
-  Python dependencies.
-- The script has no extension; put it on your `PATH` with a symlink or run it as
-  `python3 llama-handler`:
+Requires Python 3.10+, [podman](https://podman.io), and [`uv`](https://docs.astral.sh/uv/).
 
-      ln -s "$PWD/llama-handler" ~/.local/bin/llama-handler
+```sh
+# Editable tool install into ~/.local/bin/llama-handler
+uv tool install --editable .
+
+# Development environment + tests
+uv sync --group dev
+uv run pytest
+```
+
+Arch Linux AUR package: [`packaging/aur/PKGBUILD`](../packaging/aur/PKGBUILD) (`llama-handler-git`).
 
 ## Global flags and environment
 
-`--host`, `--port`, `--hf-cache`, `--preset-file` are accepted **before or after**
-the subcommand (every subparser inherits them with `SUPPRESS` defaults, so the
-global value wins only when given). Environment equivalents:
+`--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`, and
+`--hardware-profile` are accepted **before or after** any subcommand.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LLAMA_HANDLER_HOST` | `127.0.0.1` | llama-server API host |
-| `LLAMA_HANDLER_PORT` | `8080` | host port |
-| `LLAMA_HANDLER_HF_CACHE` | `~/.cache/huggingface` | HF cache dir, mounted into the container |
+| `LLAMA_HANDLER_HOST` | `127.0.0.1` | Server API host |
+| `LLAMA_HANDLER_PORT` | `8080` | Shared host port across all engines |
+| `LLAMA_HANDLER_HF_CACHE` | `~/.cache/huggingface` | HF cache directory mounted into containers |
+| `LLAMA_HANDLER_CONFIG` | `~/.config/llama-handler/models-config.yaml` | Master YAML config |
+| `RADIANCE_IMAGE` | `docker.io/stilldeadcode/radiance:latest` | Radiance container image |
+| `RADIANCE_API_KEY` | *(unset)* | Optional Radiance auth token (keyless on loopback; required with `--lan` unless `--allow-keyless-lan`) |
 
-`llama-handler capabilities` prints the same list, generated from the parser —
-it cannot drift.
+Run `llama-handler capabilities` for the live argparse-generated reference.
+
+## Master YAML (`~/.config/llama-handler/models-config.yaml`)
+
+See [`examples/models-config.yaml`](../examples/models-config.yaml) for the
+complete annotated skeleton (`llama-handler config init` copies it into place).
+
+### How Jinja2 rendering works
+
+- **`presets.ini` (`presets.ini.j2`)**: Written into the mounted HF cache
+  directory (`~/.cache/huggingface/presets.ini`) with a warning banner not to
+  edit it manually.
+  - **Mtime guard**: If `presets.ini` already exists and has `mtime >= mtime(models-config.yaml)`,
+    `llama-handler` skips rewriting it unless `--force-render` / `config render --force`
+    or an explicit CLI `--parallel` override is passed.
+- **`radiance.yaml` (`radiance.yaml.j2`)**: Written to
+  `~/.config/llama-handler/generated/radiance.yaml` and bind-mounted read-only
+  at `/etc/radiance/radiance.yaml`.
+  - Model path shorthands:
+    - `hf:<owner>/<repo>:<file>` resolves the latest cached snapshot under
+      `hf_cache/hub/models--...` to `/models/models--...`.
+    - `hf:<owner>/<repo>` resolves a single `.rad` file or snapshot directory.
+    - `hf_hub:<rel>` maps to `/models/<rel>`.
+    - `/models/...` passes through verbatim.
+
+### Hardware profile overrides
+
+Both global sections (`llama.profiles`, `radiance.profiles`) and per-model
+blocks (`models.<name>.llama.profiles`, `models.<name>.radiance.profiles`) can
+specify profile-specific overrides (`r9700`, `strix-halo`, `generic`). Setting
+a key to `null` removes it for that profile.
+
+On unified-memory APUs (`strix-halo`):
+- `override-tensor` (CPU offload) is stripped from llama.cpp presets unless
+  explicitly set under `profiles.strix-halo`.
+- Radiance `placement: expert_tiered` collapses to `placement: vram`, and
+  `prefix-cache-mib` is omitted so RAM isn't double-charged.
+- `llama-rocm` containers receive `HSA_ENABLE_SDMA=0`, `GPU_MAX_HEAP_SIZE=100`,
+  `GPU_MAX_ALLOC_PERCENT=100`, `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`.
 
 ## Commands
 
-### `capabilities` / `caps` / `help-all`
+### `use` / `switch` `<target>`
 
-Prints a generated overview walked from the argparse tree: commands, aliases,
-options with their real help strings, and the env vars. `capabilities <cmd>`
-prints that subcommand's full `--help`.
+One-command engine activation for `llama-rocm` (alias `rocm`), `llama-vulkan`
+(alias `vulkan`), or `radiance`:
 
-### `status`
+1. Renders `presets.ini` or `radiance.yaml` from the master YAML (honoring the
+   mtime guard).
+2. Inspects any other running managed container for active requests:
+   - **llama.cpp**: checks `/models` and per-model `/slots?model=<id>` (`is_processing`).
+   - **Radiance**: checks `/admin/fleet` (`in_flight`, `waiting`, `loading`) with
+     `/load` fallback.
+3. Stops idle sibling containers automatically; refuses with a warning and
+   non-zero exit if busy (pass `--force` to override).
+4. Starts the target container (creating it automatically if it does not exist
+   yet) and waits on `/health`.
 
-Container state for both backends (`rocm`, `vulkan`), llama-server reachability,
-and the container's actual published port(s) from `podman inspect`.
+### `create`, `start`, `stop`, `restart`, `remove`, `logs`, `update`
 
-### `create <rocm|vulkan>`
+- `create <target>`: Creates and starts the container (`--replace`, `--parallel`,
+  `--lan`, `--restart`, `--models-max`, `--memory-margin`, `--gpu`, `--seccomp`,
+  `--extra`, `--force`, `--force-render`).
+- `start <target>`: Starts an existing container (auto-creates unless `--no-create`),
+  stopping idle sibling containers first.
+- `stop <target>` / `restart <target>`: Idle-checked (`--force` overrides).
+- `remove <target>` (`rm`): `podman rm -f`.
+- `logs <target>`: `--tail N`, `-f/--follow`.
+- `update <target>`: Pulls the latest image and recreates (replays saved
+  `CreateCommand` unless `--reset-args`; accepts absolute `/usr/bin/podman`
+  paths too).
 
-Options: `--replace`, `--lan`, `--restart {unless-stopped,on-failure,always,no}`,
-`--models-max N`, `--models-memory-margin MiB`, `--extra "flag value"` (repeatable;
-each value is `shlex.split`, so quoted multi-flag strings work).
+### Radiance container details
 
-Behavior, in order:
+- Runs with `--network host`, `--init`, `--ulimit memlock=-1`,
+  `--annotation run.oci.keep_original_groups=1`, `/dev/kfd`, `/dev/dri`, and
+  `--stop-timeout 60`.
+- Binds `127.0.0.1:<port>` by default so Radiance's keyless loopback admin guard
+  works directly without NAT masking the client socket.
+- `--lan` binds `0.0.0.0:<port>` and requires `RADIANCE_API_KEY` in the
+  environment (passed via `-e RADIANCE_API_KEY`, never embedded in the YAML or
+  container argv) unless `--allow-keyless-lan` is passed.
+- `--seccomp` accepts `unconfined` (default), `bundled` (uses the packaged
+  `seccomp-radiance.json` allowing `io_uring` + NUMA calls), or an absolute
+  host path.
 
-1. Validate `presets.ini` exists (exact expected path in the error).
-2. If the sibling backend's container holds the port, note it on stderr.
-3. Build and run `podman run -d`: rocm gets `/dev/kfd` + `/dev/dri`,
-   `--annotation run.oci.keep_original_groups=1`, `--security-opt seccomp=unconfined`,
-   `--ipc=host`; vulkan gets `/dev/dri` only. HF cache is mounted at
-   `/root/.cache/huggingface`; the server gets `--models-preset <path>` and
-   `--host 0.0.0.0` (container side).
-4. Publish on `127.0.0.1:<port>` by default; `--lan` publishes `0.0.0.0:<port>`
-   and warns that the API has no authentication.
-5. Health gate: poll `/health` for ~30 s. On failure, print the container's last
-   30 log lines and exit non-zero.
+### `models`, `load`, `unload`, `reload`, `parallel`
 
-### `start` / `stop` / `restart` / `remove` `<backend>`
+All model commands auto-detect whether `llama.cpp` or `Radiance` is answering
+on `--host:--port` (falling back to any running container's published port).
 
-Lifecycle passthrough (`podman start/stop/restart/rm -f`). `remove` deletes the
-container; `create --replace` is the atomic alternative (rm + run in one step).
+- `models` (`list`, `ls`): Normalized table for whichever engine is live.
+  `--scan` scans `hf_cache/hub/` offline and lists GGUF / RAD / checkpoint repos
+  with compatible engines.
+- `load <index|id>`: Loads on llama.cpp (`/models/load`) or Radiance
+  (`/admin/models/:id/load?wait=0`) and polls until `loaded` / `resident`.
+- `unload <index|id>`: Unloads (`--park` parks in host RAM on Radiance).
+- `reload [index|id]`: Re-renders config from master YAML, reloads on the live
+  server (`/models?reload=1` or `/admin/reload`), and optionally cycles a model.
+- `parallel <N> [model]`: On Radiance, live-updates `max-in-flight` via
+  `/admin/max-in-flight` (or per-model). On llama.cpp, re-renders `presets.ini`
+  with `parallel = N` and reloads presets.
 
-### `logs <backend>`
+### `config init|render|scan|show`
 
-`--tail N` (default 50), `--follow`/`-f` to stream. Ctrl-C exits 130.
+- `config init [--force]`: Writes the bundled skeleton to `models-config.yaml`.
+- `config render [--engine all|llama|radiance] [--parallel N] [--force]`:
+  Renders Jinja2 templates on demand.
+- `config scan [--json]`: Scans the HF cache directory.
+- `config show`: Prints resolved paths, hardware profile, parallelism, and
+  configured models.
 
-### `update <backend>`
+## Package architecture (`src/llama_handler/`)
 
-Pulls the latest image, removes the old container, recreates it, health gate.
-
-- By default the **saved `CreateCommand` is replayed** (podman records it in
-  inspect), so the container comes back with its original arguments.
-- `--reset-args` (or a missing/unreplayable recorded command) rebuilds from the
-  current defaults and flags instead.
-- Caveat: while replaying, new flags (`--lan`, `--restart`, `--port`, ...) are
-  **not** applied — they only take effect on the rebuild path.
-
-### `models` / `list` / `ls`
-
-Table of models from the router API (`id`, status, source). `--json` for machine
-output. If the configured port is dead but the container is running, the
-container's published port is adopted automatically (with a stderr note).
-
-### `load` / `unload` / `reload` `[target]`
-
-- `load`/`unload`: resolve the model (exact `id` first, then 1-based index),
-  `POST /models/load|/unload`, then poll `/models` until the desired state
-  (bails on `failed`).
-- `reload` (no target): `GET /models?reload=1` — re-reads `presets.ini`.
-- `reload <target>`: unload → reload presets → **re-resolve** → load, so a model
-  removed from presets in the meantime produces a clear "disappeared from
-  presets.ini" error instead of a bare 404.
-
-## Planned features (tracked as issues, design notes inside)
-
-- [#13](https://github.com/jtiemer/llama-handler/issues/13) — runtime
-  autodetection (podman preferred, docker fallback).
-- [#14](https://github.com/jtiemer/llama-handler/issues/14) — aggregate llama.cpp
-  logs into parquet performance metrics.
-- [#15](https://github.com/jtiemer/llama-handler/issues/15) —
-  `models add <user/repo>` Hugging Face download via the `hf` CLI.
-
-## Component map (current script)
-
-Line numbers refer to the current `llama-handler` (single file, ~700 lines).
-
-| Component | Lines | Role |
-|---|---|---|
-| Config constants | 19–24 | Env overrides; `DEFAULT_PRESET_REL` |
-| `ENV_VARS` / `BACKENDS` | 26–52 | Env var table for `capabilities`; per-backend devices, image, run opts |
-| `die` / `run_cmd` | 55–74 | `NoReturn` error exit; subprocess wrapper propagating exit codes + stderr |
-| `try_api` / `api_request` / `fetch_models` | 76–140 | urllib JSON client; `try_api` returns `None` on transport errors, extracts `error.message` from HTTP error bodies; `?reload=1` support |
-| `resolve_model` | 142–152 | Exact-ID match first, 1-based index fallback |
-| `wait_for_status` | 154–175 | Polls `/models` until desired state; bails on `failed` |
-| `wait_for_server` / `print_container_logs` | 177–194 | `/health` poll; last-N log lines to stderr |
-| `container_exists` / `container_info` / `host_ports_from_info` / `preflight_port` | 196–245 | inspect wrappers; published-port parsing; adopt running container's port when configured port is dead |
-| `build_create_cmd` | 247–302 | The `podman run` argv: devices, per-backend run opts, `--restart`, mount, loopback/`--lan` publish, preset, extras |
-| `cmd_capabilities` | 304–339 | Walks the argparse tree; dedupes alias subparsers |
-| `cmd_status` | 341–366 | States + reachability + ports |
-| `cmd_create` | 373–410 | Preset validate → sibling note → run → health gate |
-| `cmd_start`/`stop`/`restart`/`remove`/`logs` | 412–456 | Lifecycle + log tailing |
-| `cmd_update` | 458–507 | Pull → rm → replay saved `CreateCommand` or rebuild → health gate |
-| `cmd_models`/`load`/`unload`/`reload` | 509–592 | Listing (table/JSON), load/unload with waiting, presets reload cycle |
-| `_common_parser` / `build_parser` / `main` | 594–705 | Parser tree (`suppress_defaults` for subparser copies); dispatch |
-
-## Development notes
-
-- Syntax check: `python3 -m py_compile llama-handler`.
-- The file has no `.py` extension, so unit tests import it with
-  `importlib.machinery.SourceFileLoader`; container/API calls are monkeypatched
-  there (no live container needed).
+| Module | Responsibility |
+|---|---|
+| `common.py` | Constants, `TARGETS` / aliases (`llama-rocm`, `llama-vulkan`, `radiance`), `die`, `run_cmd` |
+| `hardware.py` | Sysfs/KFD/DRM detection and `r9700` / `strix-halo` / `generic` profiles |
+| `config.py` | Master YAML loading, HF cache scanner, snapshot resolution, Jinja2 renderers, mtime guard |
+| `http_client.py` | Resilient stdlib JSON HTTP client (catches `HTTPError`, `URLError`, raw `OSError`, `JSONDecodeError`) |
+| `engines.py` | Unified llama.cpp & Radiance API adapters, live engine detection, busy/idle checks |
+| `container.py` | Podman inspect/port helpers, command builders, idle-gated switching, seccomp resolution |
+| `cli.py` | Argparse tree, command dispatch, generated `capabilities`, clean `BrokenPipeError` exit |
+| `templates/` | `presets.ini.j2`, `radiance.yaml.j2` |
+| `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |
