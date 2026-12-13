@@ -1,45 +1,51 @@
-# llama-handler roadmap
+# Roadmap
 
-Status 2026-12-06 review findings (F1–F13, archived verbatim in
-[findings.md](findings.md); each has a GitHub issue, #1–#12) and what is next.
+Current release: **`v0.2.1`**.
+Detailed release history: [CHANGELOG.md](../CHANGELOG.md).
 
-## Phase 1 — Correctness and failure visibility
+## Current Status
 
-- [x] Accept global flags after subcommands (F1, #1) — `be530ea`, `8b56577`
-- [x] `shlex.split` each `--extra` value (F2, #2) — `8d65225`
-- [x] Health-gated create/update + `logs` subcommand (F3, #3) — `4229a59`
-- [x] Validate `presets.ini` before create/update (F4, #4) — `bdaa72b`
+Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware profiles
+(`r9700`, `strix-halo`, `generic`), VRAM/RAM reserves, Hugging Face downloads, Web UI isolation
+& persistence, consolidated Parquet metrics, and the opt-in `pi-agent` benchmark harness
+(including `--resume` with session repair) are implemented and tested.
 
-## Phase 2 — Operations and safety
+## Up Next
 
-- [x] `--restart` policy option (F5, #5) — `af0827a`
-- [x] Auto-detect container port; show bindings in `status` (F7, #7) — `a850eb9`
-- [x] Per-backend security split; loopback default + `--lan` opt-in (F6, #6) — `8048425`
-- [x] Generate `capabilities` from argparse (F8, #8) — `f04180b`
+### Benchmark Harness & Evaluation
+- [ ] **Live benchmark sweeps (`p4` / `p6`)**: complete full `code` (RDFLib) + `text` (Stiglitz) live runs across Radiance and llama.cpp and compare throughput, latency, context growth, and referee scores.
+- [ ] **Transcript size compaction**: filter or compact streaming `message_update` / `tool_execution_update` deltas in `transcript.jsonl` (currently reaches ~700 MB on hour-long runs) while keeping full `tool_execution_end` / `message_end` handoff fidelity.
+- [ ] **Subagent KV prefix sharing / context handoff**: optional shared static prefix or parent-session fork for parallel workers (keeping reviewers fresh-context) to maximize KV cache reuse at higher concurrency (`p6`).
+- [ ] **Benchmark comparison report**: lightweight DuckDB / Python script summarizing `<metrics-dir>/benchmark/*.parquet` + `run-summary-*.json` side-by-side across engines and config sets.
 
-## Phase 3 — Polish
+### Metrics & Observability
+- [ ] **Quick CLI metrics summary**: optional `llama-handler metrics --summary` table (decode/prefill tok/s, TTFT, solo vs parallel, error rate) without writing custom SQL.
+- [ ] **Radiance per-request speculative metrics**: populate `draft_tokens_generated` / `draft_tokens_accepted` once exposed per request in Radiance logs or `/metrics`.
 
-- [x] `die() -> NoReturn`; `try_api() -> dict | None` (F9+F10, #9) — `522ba16`
-- [x] Exact-ID match before numeric index (F11, #10) — `7a9448b`
-- [x] Re-resolve model after preset reload (F12, #11) — `34bf866`
-- [x] `restart`/`remove` subcommands, `models --json`, repo hygiene (F13, #12) — `187f936`
+### Operations & Stability
+- [ ] **systemd / Quadlet user units**: optional unit generation for rootless podman auto-start on boot.
+- [ ] **`v1.0.0` stabilization**: freeze CLI flag names, Parquet schema, and `models-config.yaml` v1 schema once live benchmark feedback is folded in.
 
-## v0.1 — Modular package, Radiance, Strix Halo & runtime support (#28)
+## Shipped Milestones
 
-- [x] Modular `src/llama_handler/` PEP 517 package (`uv`, `pyproject.toml`), Radiance fleet integration, R9700 / Strix Halo profiles, AUR `PKGBUILD`, CI/release pipeline (#28) — `affc071`, `ff7c55c`
-- [x] Auto-detect container runtime, podman preferred / docker fallback (#13) — `e602654`
-- [x] `models add <user/repo>`: Hugging Face download via the `hf` CLI (#15) — `84d57fc`
-- [x] Health-gate `restart` & fail fast on container exit (#21) — `e62f72c`
+### `v0.2.1` (2026-12-14)
+- [x] Benchmark `--thinking` flag (default `high`) and fail-fast on engine-error turns.
+- [x] Benchmark `--resume <dir|latest>` / `BENCH_RESUME` and `--resume-fresh-session` (skips completed tests, preserves workspaces/worktrees, repairs dangling `pi` session `toolCall`s, recovers original metrics `start_utc`).
+- [x] Structured benchmark progress logging in `harness.log` / stdout (subagent role/task start & stop with verdicts/usage, `TASKS.md` diffs, key file updates, git commits) and post-subagent `TASKS.md` update reminders (`PI_BENCH_REMIND_TASKS=1`).
+- [x] Documentation refresh & removal of obsolete pre-v0.1 `docs/findings.md`.
 
-## v0.2 — Metrics, memory reserves, modular packages & Web UI hygiene
+### `v0.2.0` (2026-12-13)
+- [x] Consolidated Parquet performance metrics (`llama-handler metrics`, incremental watermarks, `--full`, overlap concurrency, O(1) HF blob SHA-256, content-addressed config snapshots) (#14).
+- [x] Configurable desktop VRAM headroom & host RAM reserves/caps with first-run TTY setup (`config memory`) (#29).
+- [x] Port `TIME_WAIT` wait-out on fast engine switches & configurable `--health-timeout` (#30).
+- [x] Modular `llama_handler.metrics` and `llama_handler.cli` packages (#43), 110-char Ruff `E501` enforcement (#44), expanded unit tests & docs (#31).
+- [x] Persistent llama.cpp Web UI settings (`llama.webui`, `config import-webui`) (#35), isolated per-engine Web UI loopback origins (`open`/`ui`), and `--no-webui` toggle (#34).
+- [x] `CHANGELOG.md`, SemVer policy, version-sync test, and release tag guard (#45).
+- [x] Opt-in `pi-agent` benchmark harness (`tests/benchmark/`) with windowed Parquet metrics, deliverable exports, and fresh-context referee assessments (#46–#51).
 
-- [x] Aggregate llama.cpp and Radiance logs into consolidated Parquet performance metrics (#14)
-- [x] Configurable desktop VRAM headroom & system RAM reserves with first-run setup prompt (#29)
-- [x] Mitigate port `TIME_WAIT` bind race on fast engine switching & review health-gate timeout (#30)
-- [x] Audit & expand test suite and bring all documentation to full terse coverage (#31)
-- [x] Split monolithic `metrics.py` and `cli.py` into packages (#43)
-- [x] Enforce 110-char `E501` line-length across `src/` and `tests/` (#44)
-- [x] Persist llama.cpp Web UI settings (`llama.webui` / `config import-webui`) (#35)
-- [x] Isolate Web UI loopback origins (`open`/`ui`) and add `--no-webui` toggle (#34)
-- [x] Add `CHANGELOG.md`, SemVer policy, and release tag version verification (#45)
-- [x] Opt-in pi-agent benchmark harness with deliverable exports & fresh-context referee (#46–#50)
+### `v0.1.0` (2026-12-13)
+- [x] Modular PEP 517 package (`uv`), Radiance fleet integration, `r9700` / `strix-halo` / `generic` hardware profiles, AUR `PKGBUILD`, and CI/release workflows (#28).
+- [x] Container runtime auto-detection (`podman` preferred, `docker` fallback) (#13).
+- [x] Detached Hugging Face downloads (`models add <owner/repo>`) (#15).
+- [x] Fail-fast `/health` gates across `create`, `use`, `start`, `restart`, `update` (#3, #21).
+- [x] Core CLI hardening: global flags anywhere, `shlex.split` `--extra`, `--restart`, per-backend seccomp & loopback default (`--lan` opt-in), generated `capabilities`, exact-ID model resolution (#1–#12).

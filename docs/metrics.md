@@ -50,40 +50,34 @@ containers, models, and engines (distinguished by `engine`, `backend`, `target`,
 | **Incremental (default)** | `inference_metrics_YYYYMMDDTHHMMSSZ.parquet` | Scans existing non-full `*.parquet` files in the output directory, finds each `container_id`'s latest collected `stopped_at_utc` (plus seen `(container_id, request_id)` pairs), and writes **only newly completed requests and errors** up to the invocation UTC timestamp (`collected_at_utc`). If nothing new finished, no empty file is created. |
 | **Full dump (`--full`)** | `inference_metrics_full_YYYYMMDDTHHMMSSZ.parquet` | Writes all completed requests and errors from the earliest available log line up to `collected_at_utc`. **Ignored by future incremental scans** so taking a full dump never shifts your incremental pickup window. |
 
-There is **no separate cursor/state file**: the incremental Parquet files
-themselves are the single source of truth. Delete them and the next run rebuilds
-cleanly from whatever logs remain in the containers.
+There is **no separate cursor/state file**: incremental Parquet files are the
+source of truth. Delete them to rebuild from whatever logs remain in the
+containers. Benchmark windowed metrics live in `<metrics-dir>/benchmark/` and
+are ignored by non-recursive incremental scans (see [benchmark.md](benchmark.md)).
 
-> **Why we still read full container logs internally:** Startup headers
+> **Why full container logs are parsed internally:** Startup headers
 > (`spawning server instance with args:`, `speculation: 'mtp'`, `n_slots`) and
-> overlapping request intervals may start before the previous watermark.
-> `llama-handler` parses the full stream first so model identity, config, and
-> parallel overlap counts are 100% accurate, then slices to only new rows.
+> overlapping request intervals can start before the previous watermark. Full
+> parsing preserves exact model identity, config, and overlap counts before
+> slicing to new rows.
 
-## How Config Snapshots Work (No Column Spam, Zero Drift)
+## Config Snapshots
 
-Instead of repeating dozens of configuration columns on every Parquet row — or
-saving duplicate timestamped copies of `models-config.yaml` on every run —
-`llama-handler` uses **content-addressed config snapshots**:
+To avoid repeating config columns on every row or duplicating YAML files across
+runs, `llama-handler` writes **content-addressed config snapshots**:
 
-1. For each container with new rows, `llama-handler` builds a single YAML
-   envelope capturing what *actually* ran:
+1. For each container with new rows, builds a YAML envelope of what ran:
    - `models-config.yaml` (if present),
-   - the rendered `presets.ini` or `radiance.yaml`,
-   - the container's redacted `CreateCommand` and llama.cpp router's spawned
-     worker CLI arguments (API keys / tokens are replaced with `<REDACTED>` and
-     home directories with `~`),
+   - rendered `presets.ini` or `radiance.yaml`,
+   - redacted `CreateCommand` and llama.cpp router worker CLI args (API
+     keys/tokens → `<REDACTED>`, `$HOME` → `~`),
    - detected GPU & CPU hardware profile (no `hostname`).
-2. It computes a deterministic 12-character SHA-256 fingerprint of that envelope
-   → **`config_hash`**.
-3. If `~/.config/llama-handler/metrics/configs/<config_hash>.yaml` does not
-   exist yet, it writes it **once**. If you run `llama-handler metrics` 50 times
-   without changing settings, all 50 Parquet files point to the exact same
-   single YAML file.
-4. **Self-contained Parquet files:** The same snapshot JSON is also stored once
-   in the Parquet file's schema-level metadata (`llama_handler.config_snapshot`).
-   Even if you copy a `.parquet` file to another machine without the `configs/`
-   folder, you can still inspect the exact configuration directly from the file:
+2. Computes a 12-char SHA-256 fingerprint → **`config_hash`**.
+3. Writes `~/.config/llama-handler/metrics/configs/<config_hash>.yaml` once per
+   unique hash.
+4. Embeds the snapshot JSON once in the Parquet schema metadata
+   (`llama_handler.config_snapshot`) so copied `.parquet` files stay
+   self-contained:
 
 ```python
 import json, pyarrow.parquet as pq
@@ -92,9 +86,6 @@ meta = pq.read_schema("inference_metrics_20261213T183000Z.parquet").metadata
 snapshots = json.loads(meta[b"llama_handler.config_snapshot"].decode())
 print(list(snapshots.keys()))  # matches `config_hash` values in the table
 ```
-
-Or simply open `~/.config/llama-handler/metrics/configs/<config_hash>.yaml` in
-any editor or `diff` two config hashes directly!
 
 ## Exact Model Identification
 

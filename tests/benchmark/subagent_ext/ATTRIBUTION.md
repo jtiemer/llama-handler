@@ -11,6 +11,10 @@ Local modifications (kept minimal and marked with `BENCH-PATCH` comments):
   `PI_BENCH_MAX_TASKS` / `PI_BENCH_MAX_CONCURRENCY` environment variables
   (fallbacks: upstream defaults 8 / 4), so the benchmark harness can drive
   subagent parallelism from its config sets.
+- When `PI_BENCH_REMIND_TASKS=1` is set, appends a one-line reminder to
+  completed `subagent` tool responses prompting the orchestrator to update
+  `TASKS.md` immediately before the next dispatch or merge (preserving
+  single-writer integrity on `TASKS.md`).
 
 Not vendored: the example's `README.md`, `agents/` (sample agent definitions)
 and `prompts/` directories. `index.ts` does not import them; the harness

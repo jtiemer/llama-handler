@@ -82,7 +82,7 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 | `status` | Container states, published ports, active engine, isolated Web UI URL, loaded/sleeping models, busy/idle |
 | `open` (`ui`) `[--print]` | Open active engine's Web UI on an isolated loopback origin (`127.0.0.1` llama vs `localhost` Radiance) |
 | `use` (`switch`) `<target>` | Switch engine: stop idle sibling, create/start target, wait for `/health` |
-| `create <target>` | Create + start (`--replace`, `--parallel`, `--lan`, `--restart`, `--memory-margin`, `--max-ram-gb`, `--health-timeout`, `--gpu`, `--seccomp`, `--extra`) |
+| `create <target>` | Create + start (`--replace`, `--parallel`, `--lan`, `--restart`, `--memory-margin`, `--max-ram-gb`, `--no-webui`, `--health-timeout`, `--gpu`, `--seccomp`, `--extra`) |
 | `start` / `stop` / `restart` / `remove` (`rm`) | Container lifecycle (idle-checked; `--force` overrides; `start --no-create`) |
 | `logs <target> [--tail N] [-f]` | Tail or follow container logs |
 | `metrics [target] [--out DIR] [--full] [--json]` | Consolidated incremental (or `--full`) Parquet metrics + content-addressed config snapshots |
@@ -90,10 +90,11 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 | `models` (`list`, `ls`) | List active models (`--json`, `--reload`), `--scan` HF cache, or `models add <owner/repo> [--include] [--revision]` |
 | `load` / `unload` / `reload [target]` | Model lifecycle across llama.cpp & Radiance (`unload --park` parks in RAM on Radiance) |
 | `parallel <N> [model]` | Live `max-in-flight` on Radiance, or re-render + reload `presets.ini` on llama.cpp |
-| `config init\|memory\|render\|scan\|show` | Init skeleton, tune VRAM/RAM reserves, render configs, scan HF cache, show resolved config |
+| `config init\|memory\|render\|import-webui\|scan\|show` | Init skeleton, tune VRAM/RAM reserves, render configs, import llama Web UI JSON, scan HF cache, show resolved config |
 
 Global flags usable **before or after** any subcommand: `--host`, `--port`,
-`--hf-cache`, `--preset-file`, `--config`, `--hardware-profile`, `--runtime`.
+`--hf-cache`, `--preset-file`, `--config`, `--hardware-profile`, `--runtime`
+(`--version` prints the CLI version).
 
 ## Hardware Profiles
 
@@ -110,5 +111,4 @@ Global flags usable **before or after** any subcommand: `--host`, `--port`,
 - [docs/benchmark.md](docs/benchmark.md) — opt-in pi-agent benchmark harness, CLI flags, RPC architecture, and windowed metrics
 - [CHANGELOG.md](CHANGELOG.md) — release history and version changes
 - [docs/compatibility.md](docs/compatibility.md) — platform, runtime, hardware profiles, memory reserves, and security
-- [docs/roadmap.md](docs/roadmap.md) — implementation status and tracked GitHub issues
-- [docs/findings.md](docs/findings.md) — archived 2026-12-06 code review (F1–F13)
+- [docs/roadmap.md](docs/roadmap.md) — current status, planned work, and shipped milestones

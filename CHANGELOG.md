@@ -8,6 +8,35 @@ config schema evolve; `1.0.0` once declared stable).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-14
+
+### Added
+- **pi-agent benchmark harness (`--resume` / `BENCH_RESUME`)**: resume interrupted benchmark runs
+  from an existing run directory or `--resume latest`; skips already-completed tests in
+  `run-summary.json`, preserves existing git workspaces/worktrees/branches, locates and repairs
+  interrupted `pi` sessions (stripping truncated lines and closing dangling `toolCall`s with
+  synthetic error `toolResult`s before passing `--session`, with `--resume-fresh-session` opt-out),
+  recovers the original `start_utc` for windowed Parquet metrics, and persists initial
+  `run-summary.json` at run startup.
+- **pi-agent benchmark harness (structured progress logging)**: `harness.log` and stdout now emit
+  real-time single-line milestones from RPC tool events — subagent role + task title on start/stop
+  (with verdict, turns, context tokens, and duration), `TASKS.md` diff summaries (`+done` /
+  `+blocked`), key workspace file updates (`handoff/`, `chapters/`, `main.md`, `review.pdf`,
+  `BENCHMARK_SUMMARY.md`), and `git commit`/`git merge` commits.
+- **pi-agent benchmark harness (frequent `TASKS.md` updates)**: tightened `AGENTS.md` and turn
+  prompts to require updating `TASKS.md` after every completed task/subtask/subagent/merge, and
+  patched `subagent_ext` (`PI_BENCH_REMIND_TASKS=1`) to append a one-line `TASKS.md` update
+  reminder to every completed `subagent` tool result while keeping `TASKS.md` strictly
+  single-writer.
+
+### Fixed
+- **pi-agent benchmark harness**: passes `--thinking` to pi explicitly (default `high`, override
+  via `--thinking` / `BENCH_THINKING`); pi's own default thinking level `medium` is rejected with
+  HTTP 400 by engine chat templates that do not implement it (e.g. Radiance's Qwen4 template
+  accepts `none`, `minimal`, `low`, `high`, `xhigh`), which previously made every benchmark turn
+  fail before any inference. Turns that end with an engine error now fail the test and stop the
+  turn loop immediately instead of burning all remaining turns on empty continuations.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

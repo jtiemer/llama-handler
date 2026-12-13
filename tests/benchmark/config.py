@@ -68,6 +68,7 @@ class BenchmarkOptions:
     pi_bin: str = "pi"
     base_url: str = "http://127.0.0.1:8080"
     model: str | None = None  # None -> discover via GET /v1/models
+    thinking: str = "high"  # pi thinking level; the engine's chat template must accept it
     repo: str = "https://github.com/RDFLib/rdflib.git"
     repo_ref: str = "7.6.0"  # rdflib pinned to current release (2026-12-13)
     test_cmd: str = ".venv/bin/python -m pytest"  # code-test suite command
@@ -86,6 +87,8 @@ class BenchmarkOptions:
     metrics_selftest: bool = False
     pdf_selftest: bool = False
     clean_workspace: bool = False
+    resume: str | None = None  # run dir path or "latest" to resume an interrupted run
+    resume_fresh_session: bool = False  # resume workspace with a fresh pi session
     python_version: str = "3.14"
     quiet: bool = False
 
@@ -99,6 +102,8 @@ class BenchmarkOptions:
             opts.base_url = os.environ["BENCH_BASE_URL"].rstrip("/")
         if os.environ.get("BENCH_MODEL"):
             opts.model = os.environ["BENCH_MODEL"]
+        if os.environ.get("BENCH_THINKING"):
+            opts.thinking = os.environ["BENCH_THINKING"]
         if os.environ.get("BENCH_WORKSPACE"):
             opts.workspace_root = Path(os.environ["BENCH_WORKSPACE"]).expanduser()
         if os.environ.get("BENCH_OUTPUT_DIR"):
@@ -111,4 +116,6 @@ class BenchmarkOptions:
             opts.repo_ref = os.environ["BENCH_REPO_REF"]
         if os.environ.get("BENCH_TEST_CMD"):
             opts.test_cmd = os.environ["BENCH_TEST_CMD"]
+        if os.environ.get("BENCH_RESUME"):
+            opts.resume = os.environ["BENCH_RESUME"]
         return opts
