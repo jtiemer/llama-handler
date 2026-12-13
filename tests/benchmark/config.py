@@ -1,0 +1,96 @@
+"""Configuration for the pi-agent benchmark harness.
+
+A *config set* bundles the knobs that vary between benchmark sweeps; for now
+there is exactly one (parallelism 4), per the 2026-12-13 decision. The script
+loops over config sets and, within each set, runs the `code` test followed by
+the `text` test, in sequence.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+#: Test order within one config set (user requirement: run in sequence).
+TESTS_ORDER: tuple[str, ...] = ("code", "text")
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PAPER = _REPO_ROOT / "stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf"
+
+
+@dataclass(frozen=True)
+class ConfigSet:
+    """One benchmark configuration.
+
+    `parallelism` is the maximum number of concurrent subagents; it drives
+    ``PI_BENCH_MAX_CONCURRENCY`` for the vendored subagent extension and is
+    stated in the prompts. `max_tasks` caps one parallel dispatch.
+    """
+
+    name: str
+    parallelism: int
+    max_tasks: int = 8
+
+
+CONFIG_SETS: tuple[ConfigSet, ...] = (
+    # Single set for now (user decision 2026-12-13): parallelism 4, matching
+    # the Radiance server-side max-num-seqs. Add sets to run repeated sweeps.
+    ConfigSet(name="p4", parallelism=4, max_tasks=8),
+)
+
+
+def config_set_by_name(name: str) -> ConfigSet:
+    for cs in CONFIG_SETS:
+        if cs.name == name:
+            return cs
+    known = ", ".join(cs.name for cs in CONFIG_SETS)
+    raise SystemExit(f"error: unknown config set '{name}' (known: {known})")
+
+
+@dataclass
+class BenchmarkOptions:
+    """Full harness configuration (CLI flags + env defaults)."""
+
+    tests: tuple[str, ...] = TESTS_ORDER
+    config_sets: tuple[str, ...] = ()  # empty -> all CONFIG_SETS
+    pi_bin: str = "pi"
+    base_url: str = "http://127.0.0.1:8080"
+    model: str | None = None  # None -> discover via GET /v1/models
+    repo: str = "https://github.com/RDFLib/rdflib.git"
+    repo_ref: str = "7.6.0"  # rdflib pinned to current release (2026-12-13)
+    shallow: int | None = None  # clone depth (smoke runs); None = full history
+    paper: Path = DEFAULT_PAPER
+    workspace_root: Path = Path("/tmp/lh-bench")
+    metrics_dir: Path | None = None  # None -> llama_handler.common.DEFAULT_METRICS_DIR
+    min_context_tokens: int = 150_000
+    max_turns: int = 12
+    turn_timeout_s: float = 4 * 3600.0
+    stub_pi: bool = False
+    skip_metrics: bool = False
+    metrics_selftest: bool = False
+    pdf_selftest: bool = False
+    clean_workspace: bool = False
+    python_version: str = "3.14"
+    skip_venv: bool = False  # smoke mode: no .venv creation for the code test
+    quiet: bool = False
+
+    @classmethod
+    def from_env(cls) -> BenchmarkOptions:
+        """Apply environment overrides on top of the defaults."""
+        opts = cls()
+        if os.environ.get("PI_BIN"):
+            opts.pi_bin = os.environ["PI_BIN"]
+        if os.environ.get("BENCH_BASE_URL"):
+            opts.base_url = os.environ["BENCH_BASE_URL"].rstrip("/")
+        if os.environ.get("BENCH_MODEL"):
+            opts.model = os.environ["BENCH_MODEL"]
+        if os.environ.get("BENCH_WORKSPACE"):
+            opts.workspace_root = Path(os.environ["BENCH_WORKSPACE"]).expanduser()
+        if os.environ.get("BENCH_METRICS_DIR"):
+            opts.metrics_dir = Path(os.environ["BENCH_METRICS_DIR"]).expanduser()
+        if os.environ.get("BENCH_MIN_CONTEXT"):
+            opts.min_context_tokens = int(os.environ["BENCH_MIN_CONTEXT"])
+        if os.environ.get("BENCH_REPO_REF"):
+            opts.repo_ref = os.environ["BENCH_REPO_REF"]
+        return opts
