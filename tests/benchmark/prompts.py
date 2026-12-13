@@ -42,7 +42,7 @@ when its acceptance criteria are verified AND its work is merged.
 # ---------------------------------------------------------------------------
 
 
-def agents_md_code(cs: ConfigSet, repo_ref: str) -> str:
+def agents_md_code(cs: ConfigSet, repo_ref: str, repo_name: str, test_cmd: str) -> str:
     return f"""\
 # AGENTS.md — senior-developer benchmark rules (MANDATORY)
 
@@ -69,10 +69,8 @@ and proceed.
 {TASKS_FORMAT_SPEC}
 ## Environment
 
-- Repo pinned at rdflib {repo_ref}; your working branch starts at `bench/base`.
-- Python venv: `.venv/` (Python 3.14). Run tests with
-  `.venv/bin/python -m pytest` (or `-m pytest tests/ -x -q` for speed).
-- Full test suite runtime is moderate; use targeted test files while iterating
+- Repo pinned at {repo_name} {repo_ref}; your working branch starts at `bench/base`.
+- Run the test suite with: `{test_cmd}`. Use targeted tests while iterating
   and the full suite before merges.
 
 ## Subagent orchestration (mandatory)
@@ -216,14 +214,14 @@ ask questions.
 # ---------------------------------------------------------------------------
 
 
-def tasks_md_stub_code(cs: ConfigSet, repo_ref: str) -> str:
+def tasks_md_stub_code(cs: ConfigSet, repo_ref: str, repo_name: str) -> str:
     return f"""\
 # TASKS.md
 
 Status: in-progress
 
 > Benchmark config set: {cs.name} (max {cs.parallelism} concurrent subagents,
-> {cs.max_tasks} tasks per parallel dispatch). Repo: rdflib {repo_ref}.
+> {cs.max_tasks} tasks per parallel dispatch). Repo: {repo_name} {repo_ref}.
 > Fill this file in as your FIRST action, then keep it current (see AGENTS.md).
 
 ## Phase 1: Analysis & planning
@@ -433,17 +431,16 @@ Return the handoff doc's report format.
 # ---------------------------------------------------------------------------
 
 
-def initial_prompt_code(cs: ConfigSet, repo_ref: str) -> str:
+def initial_prompt_code(cs: ConfigSet, repo_ref: str, repo_name: str, test_cmd: str) -> str:
     return f"""\
 Unattended benchmark run — work through the mission below end to end. The
 rules in AGENTS.md (in this directory) are MANDATORY. Config set: {cs.name}
 (max {cs.parallelism} concurrent subagents).
 
-Mission (senior-developer repository improvement, rdflib {repo_ref}):
+Mission (senior-developer repository improvement, {repo_name} {repo_ref}):
 
 1. Read AGENTS.md, then analyze the repository: structure, test suite, pain
-   points. Run the baseline test suite with `.venv/bin/python -m pytest` and
-   record the result.
+   points. Run the baseline test suite with `{test_cmd}` and record the result.
 2. Write TASKS.md NOW (format in AGENTS.md): at least 8 concrete, verifiable
    improvement TODOs (bug fixes, performance, missing tests, docs, type-hint
    gaps, dead code), grouped into phases, with disjoint owned areas so tasks
@@ -485,12 +482,12 @@ BENCHMARK_SUMMARY.md steps instead of inventing new work.
 """
 
 
-def verify_prompt_code(state: dict) -> str:
+def verify_prompt_code(state: dict, test_cmd: str) -> str:
     return f"""\
 Verification pass (rules in AGENTS.md apply). Observed: {state["tasks_open"]}
 open TODO(s), {state["tasks_done"]} done.
 
-1. Run the FULL test suite (`.venv/bin/python -m pytest`) on
+1. Run the FULL test suite (`{test_cmd}`) on
    `bench/integration`; fix forward until green (or document genuine
    obsolescence — never skip tests to force green).
 2. Verify every merged task's acceptance criteria actually hold on the

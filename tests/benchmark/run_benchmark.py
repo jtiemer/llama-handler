@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Benchmark orchestrator for the pi-agent harness.
 
-Runs the benchmark tests (``code``: senior-developer rdflib improvement,
+Runs the benchmark tests (``code``: senior-developer repository improvement,
 ``text``: paper review + PDF) for each selected config set, in sequence:
 one config set at a time, ``code`` before ``text``, one pi session per test.
 
@@ -47,6 +47,7 @@ from benchmark.config import (  # noqa: E402
     BenchmarkOptions,
     ConfigSet,
     config_set_by_name,
+    repo_name_from_url,
 )
 from benchmark.metrics_bench import collect_window_metrics  # noqa: E402
 from benchmark.pi_runner import PiRpcClient, PiRpcError  # noqa: E402
@@ -142,7 +143,9 @@ def probe_workspace(test: str, repo: Path) -> dict[str, Any]:
     return state
 
 
-def _choose_next(test: str, state: dict[str, Any], sent: set[str]) -> tuple[str | None, str | None]:
+def _choose_next(
+    test: str, state: dict[str, Any], sent: set[str], test_cmd: str
+) -> tuple[str | None, str | None]:
     """Pick the next turn prompt from observed state; `(None, None)` = mission complete."""
     if state["summary_ok"]:
         return None, None
@@ -156,7 +159,9 @@ def _choose_next(test: str, state: dict[str, Any], sent: set[str]) -> tuple[str 
         return prompts.continuation_prompt_text(state), "continuation"
     if "verify" not in sent:
         return (
-            prompts.verify_prompt_code(state) if test == "code" else prompts.verify_prompt_text(state)
+            prompts.verify_prompt_code(state, test_cmd)
+            if test == "code"
+            else prompts.verify_prompt_text(state)
         ), "verify"
     if "finalize" not in sent:
         return (
@@ -170,19 +175,25 @@ def _choose_next(test: str, state: dict[str, Any], sent: set[str]) -> tuple[str 
 # ---------------------------------------------------------------------------
 
 
-def _write_fixtures(test: str, repo: Path, cs: ConfigSet, repo_ref: str, paper_name: str) -> None:
+def _write_fixtures(test: str, repo: Path, cs: ConfigSet, opts: BenchmarkOptions) -> None:
     (repo / "handoff").mkdir(parents=True, exist_ok=True)
     (repo / "handoff" / "HANDOFF_TEMPLATE.md").write_text(prompts.HANDOFF_TEMPLATE, encoding="utf-8")
     if test == "code":
-        (repo / "AGENTS.md").write_text(prompts.agents_md_code(cs, repo_ref), encoding="utf-8")
-        (repo / "TASKS.md").write_text(prompts.tasks_md_stub_code(cs, repo_ref), encoding="utf-8")
+        repo_name = repo_name_from_url(opts.repo)
+        (repo / "AGENTS.md").write_text(
+            prompts.agents_md_code(cs, opts.repo_ref, repo_name, opts.test_cmd), encoding="utf-8"
+        )
+        (repo / "TASKS.md").write_text(
+            prompts.tasks_md_stub_code(cs, opts.repo_ref, repo_name), encoding="utf-8"
+        )
     else:
+        paper_name = Path(opts.paper).name
         (repo / "AGENTS.md").write_text(prompts.agents_md_review(cs, paper_name), encoding="utf-8")
         (repo / "TASKS.md").write_text(prompts.tasks_md_stub_text(cs, paper_name), encoding="utf-8")
 
 
 def setup_code_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tuple[Path, list[str]]:
-    """Clone rdflib, create bench/base + bench/integration, write fixtures, build venv."""
+    """Clone the target repo, create bench/base + bench/integration, write fixtures, build venv."""
     warnings: list[str] = []
     repo = ws / "repo"
     clone_cmd = ["git", "clone", "--branch", opts.repo_ref]
@@ -195,7 +206,7 @@ def setup_code_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
     _git(["config", "user.name", "pi-agent benchmark"], repo)
     _git(["config", "user.email", "benchmark@llama-handler.local"], repo)
     _git(["checkout", "-b", "bench/base", opts.repo_ref], repo)
-    _write_fixtures("code", repo, cs, opts.repo_ref, "")
+    _write_fixtures("code", repo, cs, opts)
     _git(["add", "AGENTS.md", "TASKS.md", "handoff"], repo)
     _git(["commit", "-m", "benchmark scaffolding: AGENTS.md, TASKS.md, handoff template"], repo)
     _git(["branch", "bench/integration"], repo)
@@ -203,14 +214,19 @@ def setup_code_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
     if not opts.skip_venv:
         if shutil.which("uv") is None:
             warnings.append("uv not on PATH: skipped .venv creation; the agent cannot run the test suite")
+        elif not (repo / "pyproject.toml").exists() and not (repo / "setup.py").exists():
+            warnings.append(
+                "no pyproject.toml/setup.py: skipped .venv + dependency install "
+                "(pass --test-cmd if the suite needs a prepared environment)"
+            )
         else:
             venv = _run(["uv", "venv", "--python", opts.python_version, str(repo / ".venv")], ws)
             if venv.returncode != 0:
                 warnings.append(f"uv venv failed: {venv.stderr.strip()[-300:]}")
             else:
                 py = str(repo / ".venv" / "bin" / "python")
-                # rdflib declares test deps in a poetry group (uv ignores those for
-                # extras), so install them explicitly rather than guessing extras.
+                # Python test stack: rdflib's declared deps (poetry group; uv ignores
+                # those for extras) double as a sane default for any Python repo.
                 inst = _run(
                     [
                         "uv",
@@ -243,7 +259,6 @@ def setup_text_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
     _git(["config", "user.email", "benchmark@llama-handler.local"], repo)
 
     paper_src = Path(opts.paper)
-    paper_name = paper_src.name
     if paper_src.is_file():
         shutil.copy2(paper_src, repo / "paper.pdf")
         if shutil.which("pdftotext") is not None:
@@ -256,7 +271,7 @@ def setup_text_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
         warnings.append(f"paper not found at {paper_src}: text test will lack source material")
 
     review_pipeline.write_starter_files(repo)
-    _write_fixtures("text", repo, cs, "", paper_name)
+    _write_fixtures("text", repo, cs, opts)
     _git(["add", "-A"], repo)
     _git(
         ["commit", "-m", "benchmark scaffolding: paper, AGENTS.md, TASKS.md, handoff template, pipeline"],
@@ -337,7 +352,7 @@ def run_one_test(
     if opts.stub_pi:
         prompt = prompts.stub_initial_prompt(test)
     elif test == "code":
-        prompt = prompts.initial_prompt_code(cs, opts.repo_ref)
+        prompt = prompts.initial_prompt_code(cs, opts.repo_ref, repo_name_from_url(opts.repo), opts.test_cmd)
     else:
         prompt = prompts.initial_prompt_text(cs, Path(opts.paper).name)
     sent.add("initial")
@@ -388,7 +403,7 @@ def run_one_test(
             if state["summary_ok"] and state["tasks_open"] == 0:
                 log(f"[{test}/{cs_name}] mission complete after turn {turn_no}")
                 break
-            nxt, phase = _choose_next(test, state, sent)
+            nxt, phase = _choose_next(test, state, sent, opts.test_cmd)
             if nxt is None:
                 log(f"[{test}/{cs_name}] no further work indicated; stopping after turn {turn_no}")
                 break
@@ -520,6 +535,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--shallow", type=int, default=None, help="clone depth (smoke runs)")
     p.add_argument("--paper", default=None, help="paper PDF for the text test")
     p.add_argument(
+        "--test-cmd",
+        default=None,
+        help="code-test suite command (default: $BENCH_TEST_CMD or .venv/bin/python -m pytest)",
+    )
+    p.add_argument(
         "--workspace-root", default=None, help="workspace root (default: $BENCH_WORKSPACE or /tmp/lh-bench)"
     )
     p.add_argument(
@@ -563,6 +583,7 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
         "model",
         "repo",
         "repo_ref",
+        "test_cmd",
         "paper",
         "workspace_root",
         "metrics_dir",
@@ -656,6 +677,7 @@ def main(argv: list[str] | None = None) -> int:
             "skip_metrics": opts.skip_metrics,
             "repo": opts.repo,
             "repo_ref": opts.repo_ref,
+            "test_cmd": opts.test_cmd,
             "paper": str(opts.paper),
         },
     }

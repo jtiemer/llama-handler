@@ -202,7 +202,7 @@ script directly); see Known limitations.
 
 - [x] `run_benchmark.py` CLI (final flag set): `--test code|text` (sequence),
       `--config-set`, `--stub-pi`, `--pi-bin`, `--base-url`, `--model`,
-      `--repo`/`--repo-ref`, `--shallow`, `--paper`, `--workspace-root`,
+      `--repo`/`--repo-ref`, `--test-cmd`, `--shallow`, `--paper`, `--workspace-root`,
       `--metrics-dir`, `--min-context`, `--max-turns`, `--turn-timeout`,
       `--python-version`, `--skip-venv`, `--skip-metrics`, `--metrics-selftest`,
       `--pdf-selftest`, `--clean`, `--quiet`. (Superseded draft flags:
@@ -301,6 +301,13 @@ script directly); see Known limitations.
   (verified: `-e ".[dev]"` exits 0 but installs nothing extra → no pytest).
   Harness installs `-e . pytest>=7.1.3,<9 pytest-cov>=4,<6 coverage[toml]>=7`
   directly (matches rdflib's declared constraints).
+- **D12 — repo-/paper-agnostic tests**: the code test takes any git repo via
+  `--repo`/`--repo-ref` (repo name in prompts derived from the URL); the suite
+  command is `--test-cmd` (default `.venv/bin/python -m pytest`, env
+  `BENCH_TEST_CMD`); the venv + Python test-stack install is gated on
+  `pyproject.toml`/`setup.py` (skipped with a warning for non-Python repos).
+  The text test takes any PDF via `--paper`; prompts reference
+  `paper.txt`/`paper.pdf` generically (no paper-specific content).
 
 ## Known limitations / open items
 

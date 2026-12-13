@@ -22,6 +22,12 @@ _BENCH_DIR = Path(__file__).resolve().parent
 DEFAULT_PAPER = _BENCH_DIR / "stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf"
 
 
+def repo_name_from_url(url: str) -> str:
+    """Human-readable repo name from a git URL or local path (last segment)."""
+    name = url.rstrip("/").rsplit("/", 1)[-1]
+    return name.removesuffix(".git") or url
+
+
 @dataclass(frozen=True)
 class ConfigSet:
     """One benchmark configuration.
@@ -62,6 +68,7 @@ class BenchmarkOptions:
     model: str | None = None  # None -> discover via GET /v1/models
     repo: str = "https://github.com/RDFLib/rdflib.git"
     repo_ref: str = "7.6.0"  # rdflib pinned to current release (2026-12-13)
+    test_cmd: str = ".venv/bin/python -m pytest"  # code-test suite command
     shallow: int | None = None  # clone depth (smoke runs); None = full history
     paper: Path = DEFAULT_PAPER
     workspace_root: Path = Path("/tmp/lh-bench")
@@ -96,4 +103,6 @@ class BenchmarkOptions:
             opts.min_context_tokens = int(os.environ["BENCH_MIN_CONTEXT"])
         if os.environ.get("BENCH_REPO_REF"):
             opts.repo_ref = os.environ["BENCH_REPO_REF"]
+        if os.environ.get("BENCH_TEST_CMD"):
+            opts.test_cmd = os.environ["BENCH_TEST_CMD"]
         return opts
