@@ -56,12 +56,17 @@ DEFAULT_LLAMA_VULKAN_IMAGE = os.environ.get(
     "ghcr.io/ggml-org/llama.cpp:server-vulkan",
 )
 DEFAULT_RUNTIME = os.environ.get("LLAMA_HANDLER_RUNTIME", "auto")
+DEFAULT_METRICS_DIR = os.environ.get(
+    "LLAMA_HANDLER_METRICS_DIR",
+    str(_XDG_CONFIG_HOME / "llama-handler" / "metrics"),
+)
 
 ENV_VARS: list[tuple[str, str, str]] = [
     ("LLAMA_HANDLER_HOST", DEFAULT_HOST, "inference server API host"),
     ("LLAMA_HANDLER_PORT", str(DEFAULT_PORT), "inference server API / container port"),
     ("LLAMA_HANDLER_HF_CACHE", DEFAULT_HF_CACHE, "host Hugging Face cache directory"),
     ("LLAMA_HANDLER_CONFIG", DEFAULT_CONFIG_PATH, "master models-config.yaml path"),
+    ("LLAMA_HANDLER_METRICS_DIR", DEFAULT_METRICS_DIR, "Parquet performance metrics directory"),
     ("LLAMA_HANDLER_RUNTIME", DEFAULT_RUNTIME, "container runtime override (auto, podman, docker)"),
     ("RADIANCE_IMAGE", DEFAULT_RADIANCE_IMAGE, "Radiance container image"),
     ("RADIANCE_API_KEY", "<unset>", "optional Radiance API key (required with --lan unless overridden)"),

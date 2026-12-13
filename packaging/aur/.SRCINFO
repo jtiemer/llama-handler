@@ -16,6 +16,7 @@ pkgbase = llama-handler-git
 	depends = python-jinja
 	depends = podman
 	optdepends = python-huggingface-hub: download Hugging Face models into the shared HF cache
+	optdepends = python-pyarrow: aggregate inference logs into Parquet performance metrics
 	provides = llama-handler
 	conflicts = llama-handler
 	source = llama-handler::git+https://github.com/jtiemer/llama-handler.git#branch=main

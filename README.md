@@ -76,6 +76,7 @@ skeleton: [`examples/models-config.yaml`](examples/models-config.yaml)).
 | `create <target>` | Create + start (`--replace`, `--parallel`, `--lan`, `--restart`, `--seccomp`, `--gpu`, `--extra`) |
 | `start` / `stop` / `restart` / `remove` | Container lifecycle (idle-checked; `--force` overrides) |
 | `logs <target> [--tail N] [-f]` | Tail container logs |
+| `metrics [target] [--out DIR] [--full]` | Aggregate llama.cpp & Radiance logs into consolidated Parquet performance metrics |
 | `update <target>` | Pull image, recreate (replays saved args unless `--reset-args`) |
 | `models` / `list` / `ls` | List active models (`--json`, `--reload`), `--scan` HF cache, or `models add <owner/repo>` |
 | `load` / `unload` / `reload [target]` | Model lifecycle across both llama.cpp and Radiance (`--park` on Radiance) |
@@ -96,6 +97,7 @@ Global flags `--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`,
 ## Docs
 
 - [docs/usage.md](docs/usage.md) — full command reference, config schema, and package architecture
+- [docs/metrics.md](docs/metrics.md) — Parquet performance metrics schema, incremental pickup, config snapshots, and DuckDB queries
 - [docs/compatibility.md](docs/compatibility.md) — platform, runtime, R9700, and Strix Halo matrix
 - [docs/roadmap.md](docs/roadmap.md) — plan and status
 - [docs/findings.md](docs/findings.md) — 2026-12-06 review findings archive (F1–F13)

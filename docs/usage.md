@@ -30,6 +30,8 @@ Arch Linux AUR package: [`packaging/aur/PKGBUILD`](../packaging/aur/PKGBUILD) (`
 | `LLAMA_HANDLER_PORT` | `8080` | Shared host port across all engines |
 | `LLAMA_HANDLER_HF_CACHE` | `~/.cache/huggingface` | HF cache directory mounted into containers |
 | `LLAMA_HANDLER_CONFIG` | `~/.config/llama-handler/models-config.yaml` | Master YAML config |
+| `LLAMA_HANDLER_METRICS_DIR` | `~/.config/llama-handler/metrics` | Parquet performance metrics directory |
+| `LLAMA_HANDLER_RUNTIME` | `auto` | Container runtime override (`auto`, `podman`, `docker`) |
 | `RADIANCE_IMAGE` | `docker.io/stilldeadcode/radiance:latest` | Radiance container image |
 | `RADIANCE_API_KEY` | *(unset)* | Optional Radiance auth token (keyless on loopback; required with `--lan` unless `--allow-keyless-lan`) |
 
@@ -101,6 +103,13 @@ One-command engine activation for `llama-rocm` (alias `rocm`), `llama-vulkan`
 - `stop <target>` / `restart <target>`: Idle-checked (`--force` overrides).
 - `remove <target>` (`rm`): `podman rm -f`.
 - `logs <target>`: `--tail N`, `-f/--follow`.
+- `metrics [target] [--out DIR] [--full] [--json]`: Collects request-level
+  performance metrics and errors across all existing managed containers (or a
+  single target) into `~/.config/llama-handler/metrics/inference_metrics_<UTC>.parquet`
+  (incremental by default, reading watermarks from existing non-full Parquet
+  files) with content-addressed config snapshots under `configs/<hash>.yaml`.
+  Requires optional `pyarrow` (`uv pip install 'llama-handler[metrics]'` or
+  `pacman -S python-pyarrow`). See [metrics.md](metrics.md).
 - `update <target>`: Pulls the latest image and recreates (replays saved
   `CreateCommand` unless `--reset-args`; accepts absolute `/usr/bin/podman`
   paths too).
@@ -160,5 +169,6 @@ on `--host:--port` (falling back to any running container's published port).
 | `engines.py` | Unified llama.cpp & Radiance API adapters, live engine detection, busy/idle checks |
 | `container.py` | Runtime autodetection (`podman`/`docker`), inspect/port helpers, command builders, idle-gated switching, seccomp resolution |
 | `hf.py` | Hugging Face CLI (`hf` / `huggingface-cli`) auth check and detached background downloads (`models add`) |
+| `metrics.py` | Log parsers (llama.cpp + Radiance), model URI/SHA-256 identity, config snapshots, overlap sweep, incremental Parquet export |
 | `cli.py` | Argparse tree, command dispatch, generated `capabilities`, clean `BrokenPipeError` exit |
 | `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |

@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+
+@dataclass(frozen=True)
+class CpuInfo:
+    """Detected host CPU identity and frequency-scaling state (no hostname)."""
+
+    model: str | None
+    cores: int | None
+    threads: int | None
+    governor: str | None
+    epp: str | None
 
 
 @dataclass(frozen=True)
@@ -240,6 +253,81 @@ def detect_hardware(
         llama_extra_env=dict(base.llama_extra_env),
         notes=base.notes,
     )
+
+
+def detect_cpu_info(
+    *,
+    cpuinfo: Path = Path("/proc/cpuinfo"),
+    cpufreq_root: Path = Path("/sys/devices/system/cpu/cpu0/cpufreq"),
+) -> CpuInfo:
+    """Detect host CPU model, physical/logical core counts, and cpufreq governor/EPP."""
+    model: str | None = None
+    threads = 0
+    physical_core_pairs: set[tuple[str, str]] = set()
+    reported_cores: int | None = None
+
+    if cpuinfo.is_file():
+        try:
+            text = cpuinfo.read_text(encoding="utf-8", errors="replace")
+            cur_phys: str | None = None
+            cur_core: str | None = None
+            for raw_line in text.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    if cur_phys is not None and cur_core is not None:
+                        physical_core_pairs.add((cur_phys, cur_core))
+                    cur_phys = None
+                    cur_core = None
+                    continue
+                if ":" not in line:
+                    continue
+                key, val = (p.strip() for p in line.split(":", 1))
+                if key == "processor":
+                    threads += 1
+                elif key in {"model name", "Hardware"} and model is None and val:
+                    model = val
+                elif key == "physical id":
+                    cur_phys = val
+                elif key == "core id":
+                    cur_core = val
+                elif key == "cpu cores" and reported_cores is None and val.isdigit():
+                    reported_cores = int(val)
+            if cur_phys is not None and cur_core is not None:
+                physical_core_pairs.add((cur_phys, cur_core))
+        except OSError:
+            pass
+
+    effective_threads = threads if threads > 0 else os.cpu_count()
+    effective_cores = len(physical_core_pairs) if physical_core_pairs else reported_cores
+
+    governor: str | None = None
+    epp: str | None = None
+    gov_path = cpufreq_root / "scaling_governor"
+    if gov_path.is_file():
+        with contextlib.suppress(OSError):
+            governor = gov_path.read_text(encoding="utf-8", errors="replace").strip() or None
+    epp_path = cpufreq_root / "energy_performance_preference"
+    if epp_path.is_file():
+        with contextlib.suppress(OSError):
+            epp = epp_path.read_text(encoding="utf-8", errors="replace").strip() or None
+
+    return CpuInfo(
+        model=model,
+        cores=effective_cores,
+        threads=effective_threads,
+        governor=governor,
+        epp=epp,
+    )
+
+
+def cpu_info_as_dict(cpu: CpuInfo) -> dict[str, Any]:
+    return {
+        "model": cpu.model,
+        "cores": cpu.cores,
+        "threads": cpu.threads,
+        "governor": cpu.governor,
+        "epp": cpu.epp,
+    }
 
 
 def profile_as_dict(hw: HardwareProfile) -> dict[str, Any]:

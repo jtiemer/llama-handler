@@ -16,6 +16,11 @@ dependencies = [
     "Jinja2>=3.1",
 ]
 
+[project.optional-dependencies]
+metrics = [
+    "pyarrow>=17.0",
+]
+
 [project.urls]
 Homepage = "https://github.com/jtiemer/llama-handler"
 Repository = "https://github.com/jtiemer/llama-handler"
@@ -26,6 +31,7 @@ llama-handler = "llama_handler.cli:main"
 
 [dependency-groups]
 dev = [
+    "pyarrow>=17.0",
     "pytest>=8.0",
     "ruff>=0.8",
     "ty",
