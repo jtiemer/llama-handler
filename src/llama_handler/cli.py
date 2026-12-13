@@ -62,6 +62,7 @@ from llama_handler.http_client import api_url
 # Helpers for loading / rendering config on demand
 # ---------------------------------------------------------------------------
 
+
 def _maybe_load_config(args: argparse.Namespace, *, required: bool = False) -> MasterConfig | None:
     cfg_path = Path(args.config).expanduser().resolve()
     if not cfg_path.is_file():
@@ -99,7 +100,8 @@ def _prepare_target_config(
 
     if tcfg["engine"] == "radiance":
         cfg = _maybe_load_config(args, required=True)
-        assert cfg is not None
+        if cfg is None:
+            die("failed to load master config")
         api_key_env = DEFAULT_RADIANCE_API_KEY_ENV if get_radiance_api_key() else None
         rad_path, wrote = render_radiance_yaml(
             cfg,
@@ -122,7 +124,9 @@ def _prepare_target_config(
             parallel_forced=parallel_forced,
         )
         if wrote:
-            print(f"Rendered llama.cpp presets: {preset_path} (profile={cfg.hardware.name}, parallel={cfg.parallel})")
+            print(
+                f"Rendered llama.cpp presets: {preset_path} (profile={cfg.hardware.name}, parallel={cfg.parallel})"
+            )
         return cfg, preset_path
 
     # Legacy fallback when no master YAML exists yet: require presets.ini on disk.
@@ -138,6 +142,7 @@ def _prepare_target_config(
 # ---------------------------------------------------------------------------
 # Subcommand handlers
 # ---------------------------------------------------------------------------
+
 
 def cmd_capabilities(args: argparse.Namespace) -> None:
     """Generate the overview directly from the argparse tree so it cannot drift."""
@@ -245,7 +250,9 @@ def cmd_status(args: argparse.Namespace) -> None:
 
     busy_str = f", BUSY ({busy.in_flight} in-flight)" if busy.busy else ", idle"
     warm_str = f", {len(warm)} sleeping/parked" if warm else ""
-    print(f"  reachable [{engine}] ({len(models)} models available, {len(active)} active{warm_str}{busy_str})")
+    print(
+        f"  reachable [{engine}] ({len(models)} models available, {len(active)} active{warm_str}{busy_str})"
+    )
     for mid in active:
         print(f"  active:   {mid}")
     for m in warm:
@@ -255,7 +262,9 @@ def cmd_status(args: argparse.Namespace) -> None:
 def _do_create(args: argparse.Namespace, target: str) -> None:
     tcfg = TARGETS[target]
     name = tcfg["container"]
-    cfg, generated_path = _prepare_target_config(target, args, force_render=getattr(args, "force_render", False))
+    cfg, generated_path = _prepare_target_config(
+        target, args, force_render=getattr(args, "force_render", False)
+    )
 
     if container_exists(name):
         if not args.replace:
@@ -450,11 +459,7 @@ def cmd_update(args: argparse.Namespace) -> None:
     saved_cmd: list[str] | None = None
     if info:
         create_cmd = info.get("Config", {}).get("CreateCommand")
-        if (
-            isinstance(create_cmd, list)
-            and create_cmd
-            and Path(create_cmd[0]).name == "podman"
-        ):
+        if isinstance(create_cmd, list) and create_cmd and Path(create_cmd[0]).name == "podman":
             saved_cmd = create_cmd
 
     if not saved_cmd or args.reset_args:
@@ -493,6 +498,7 @@ def cmd_update(args: argparse.Namespace) -> None:
 # Model commands (unified across llama.cpp & Radiance)
 # ---------------------------------------------------------------------------
 
+
 def _require_live_engine(args: argparse.Namespace) -> tuple[int, str]:
     eff_port, engine = preflight_port_and_engine(args.host, args.port)
     if engine is None:
@@ -526,14 +532,14 @@ def cmd_models(args: argparse.Namespace) -> None:
 
     if engine == "radiance":
         print(f"{'#':>2}  {'STATE':<9}  {'IN-FLIGHT':<9}  {'MAX-SEQ':<7}  {'KIND':<7}  MODEL")
-        print(f"{'--':>2}  {'-'*9}  {'-'*9}  {'-'*7}  {'-'*7}  {'-'*36}")
+        print(f"{'--':>2}  {'-' * 9}  {'-' * 9}  {'-' * 7}  {'-' * 7}  {'-' * 36}")
         for i, m in enumerate(models, start=1):
             inf_s = f"{m.in_flight}" + (f"+{m.waiting}" if m.waiting else "")
             cap_s = str(m.max_in_flight or m.max_num_seqs or "-")
             print(f"{i:>2}  {m.status:<9}  {inf_s:<9}  {cap_s:<7}  {m.source:<7}  {m.id}")
     else:
         print(f"{'#':>2}  {'STATUS':<9}  {'SOURCE':<6}  {'SIDECARS':<10}  MODEL")
-        print(f"{'--':>2}  {'-'*9}  {'-'*6}  {'-'*10}  {'-'*40}")
+        print(f"{'--':>2}  {'-' * 9}  {'-' * 6}  {'-' * 10}  {'-' * 40}")
         for i, m in enumerate(models, start=1):
             sidecars = ",".join(m.sidecars) or "-"
             print(f"{i:>2}  {m.status:<9}  {m.source:<6}  {sidecars:<10}  {m.id}")
@@ -564,7 +570,7 @@ def _cmd_models_scan(args: argparse.Namespace) -> None:
         return
     print(f"Cached models in {hf_cache / 'hub'}:")
     print(f"{'KIND':<10}  {'ENGINES':<26}  REPO")
-    print(f"{'-'*10}  {'-'*26}  {'-'*44}")
+    print(f"{'-' * 10}  {'-' * 26}  {'-' * 44}")
     for s in scanned:
         eng = ",".join(s.engines)
         qnote = f"  [{', '.join(s.quant_tags)}]" if s.quant_tags else ""
@@ -680,12 +686,15 @@ def cmd_parallel(args: argparse.Namespace) -> None:
     print(f"Rendered {preset_path} with parallel = {args.count}.")
     if engine == "llama":
         fetch_models_raw(args.host, eff_port, "llama", reload_config=True)
-        print("Reloaded presets.ini on running llama-server (reload active model for new slot count to take effect).")
+        print(
+            "Reloaded presets.ini on running llama-server (reload active model for new slot count to take effect)."
+        )
 
 
 # ---------------------------------------------------------------------------
 # Config subcommands: init / render / scan / show
 # ---------------------------------------------------------------------------
+
 
 def cmd_config(args: argparse.Namespace) -> None:
     action = args.config_action
@@ -737,7 +746,11 @@ def cmd_config(args: argparse.Namespace) -> None:
         parallel_forced = getattr(args, "parallel", None) is not None
         if which in {"all", "llama"}:
             p, wrote = render_presets_ini(cfg, force=args.force, parallel_forced=parallel_forced)
-            note = "written" if wrote else "up-to-date (presets.ini newer than master YAML; use --force to overwrite)"
+            note = (
+                "written"
+                if wrote
+                else "up-to-date (presets.ini newer than master YAML; use --force to overwrite)"
+            )
             print(f"presets.ini:   {p} ({note})")
         if which in {"all", "radiance"}:
             api_key_env = DEFAULT_RADIANCE_API_KEY_ENV if get_radiance_api_key() else None
@@ -758,6 +771,7 @@ def cmd_config(args: argparse.Namespace) -> None:
 # Argparse tree
 # ---------------------------------------------------------------------------
 
+
 def _common_parser(suppress_defaults: bool = False) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(add_help=False)
 
@@ -765,10 +779,27 @@ def _common_parser(suppress_defaults: bool = False) -> argparse.ArgumentParser:
         return argparse.SUPPRESS if suppress_defaults else value
 
     p.add_argument("--host", default=d(DEFAULT_HOST), help=f"Server API host (default: {DEFAULT_HOST})")
-    p.add_argument("--port", type=int, default=d(DEFAULT_PORT), help=f"Server API / container port (default: {DEFAULT_PORT})")
-    p.add_argument("--hf-cache", default=d(DEFAULT_HF_CACHE), help=f"Host Hugging Face cache directory (default: {DEFAULT_HF_CACHE})")
-    p.add_argument("--preset-file", default=d(DEFAULT_PRESET_REL), help=f"Preset filename inside HF cache (default: {DEFAULT_PRESET_REL})")
-    p.add_argument("--config", default=d(DEFAULT_CONFIG_PATH), help=f"Master models-config.yaml path (default: {DEFAULT_CONFIG_PATH})")
+    p.add_argument(
+        "--port",
+        type=int,
+        default=d(DEFAULT_PORT),
+        help=f"Server API / container port (default: {DEFAULT_PORT})",
+    )
+    p.add_argument(
+        "--hf-cache",
+        default=d(DEFAULT_HF_CACHE),
+        help=f"Host Hugging Face cache directory (default: {DEFAULT_HF_CACHE})",
+    )
+    p.add_argument(
+        "--preset-file",
+        default=d(DEFAULT_PRESET_REL),
+        help=f"Preset filename inside HF cache (default: {DEFAULT_PRESET_REL})",
+    )
+    p.add_argument(
+        "--config",
+        default=d(DEFAULT_CONFIG_PATH),
+        help=f"Master models-config.yaml path (default: {DEFAULT_CONFIG_PATH})",
+    )
     p.add_argument(
         "--hardware-profile",
         choices=["auto", *sorted(PROFILES.keys())],
@@ -787,8 +818,15 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         default=None,
         help=f"Client parallelism (llama `parallel` / Radiance `max-num-seqs`; default from hardware profile){suffix}",
     )
-    p.add_argument("--models-max", type=int, default=1, help=f"llama.cpp max models loaded simultaneously (default: 1){suffix}")
-    p.add_argument("--memory-margin", type=int, default=None, help=f"llama.cpp --models-memory-margin in MiB{suffix}")
+    p.add_argument(
+        "--models-max",
+        type=int,
+        default=1,
+        help=f"llama.cpp max models loaded simultaneously (default: 1){suffix}",
+    )
+    p.add_argument(
+        "--memory-margin", type=int, default=None, help=f"llama.cpp --models-memory-margin in MiB{suffix}"
+    )
     p.add_argument("--lan", action="store_true", help=f"Bind 0.0.0.0 instead of 127.0.0.1{suffix}")
     p.add_argument(
         "--allow-keyless-lan",
@@ -838,15 +876,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_cap = sub.add_parser("capabilities", aliases=["caps", "help-all"], parents=[common], help="List all CLI capabilities")
+    p_cap = sub.add_parser(
+        "capabilities", aliases=["caps", "help-all"], parents=[common], help="List all CLI capabilities"
+    )
     p_cap.add_argument("target", nargs="?", help="Show full help for one command instead of the overview")
     p_cap.set_defaults(func=cmd_capabilities)
 
-    p_hw = sub.add_parser("hardware", aliases=["hw"], parents=[common], help="Show detected AMD GPU profile (R9700 / Strix Halo)")
+    p_hw = sub.add_parser(
+        "hardware",
+        aliases=["hw"],
+        parents=[common],
+        help="Show detected AMD GPU profile (R9700 / Strix Halo)",
+    )
     p_hw.add_argument("--json", action="store_true", help="Print hardware profile as JSON")
     p_hw.set_defaults(func=cmd_hardware)
 
-    p_stat = sub.add_parser("status", parents=[common], help="Show all containers (llama-rocm, llama-vulkan, radiance) and live server status")
+    p_stat = sub.add_parser(
+        "status",
+        parents=[common],
+        help="Show all containers (llama-rocm, llama-vulkan, radiance) and live server status",
+    )
     p_stat.set_defaults(func=cmd_status)
 
     p_use = sub.add_parser(
@@ -855,29 +904,54 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Switch to llama-rocm, llama-vulkan, or radiance (stops other engine if idle, creates if needed)",
     )
-    p_use.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)")
+    p_use.add_argument(
+        "target",
+        choices=ALL_TARGET_CHOICES,
+        help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)",
+    )
     p_use.add_argument("--replace", action="store_true", help="Recreate target container from scratch")
     _add_create_flags(p_use)
     p_use.set_defaults(func=cmd_use)
 
-    p_create = sub.add_parser("create", parents=[common], help="Create and start a llama-rocm, llama-vulkan, or radiance container")
-    p_create.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)")
-    p_create.add_argument("--replace", action="store_true", help="Remove existing target container before creating")
+    p_create = sub.add_parser(
+        "create", parents=[common], help="Create and start a llama-rocm, llama-vulkan, or radiance container"
+    )
+    p_create.add_argument(
+        "target",
+        choices=ALL_TARGET_CHOICES,
+        help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)",
+    )
+    p_create.add_argument(
+        "--replace", action="store_true", help="Remove existing target container before creating"
+    )
     _add_create_flags(p_create)
     p_create.set_defaults(func=cmd_create)
 
-    p_start = sub.add_parser("start", parents=[common], help="Start target container (stops other engine if idle; auto-creates if missing)")
+    p_start = sub.add_parser(
+        "start",
+        parents=[common],
+        help="Start target container (stops other engine if idle; auto-creates if missing)",
+    )
     p_start.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
-    p_start.add_argument("--no-create", dest="auto_create", action="store_false", help="Fail instead of creating if container does not exist")
+    p_start.add_argument(
+        "--no-create",
+        dest="auto_create",
+        action="store_false",
+        help="Fail instead of creating if container does not exist",
+    )
     _add_create_flags(p_start)
     p_start.set_defaults(func=cmd_start)
 
-    p_stop = sub.add_parser("stop", parents=[common], help="Stop a running container (refuses if busy unless --force)")
+    p_stop = sub.add_parser(
+        "stop", parents=[common], help="Stop a running container (refuses if busy unless --force)"
+    )
     p_stop.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
     p_stop.add_argument("--force", action="store_true", help="Stop even if requests are in flight")
     p_stop.set_defaults(func=cmd_stop)
 
-    p_restart = sub.add_parser("restart", parents=[common], help="Restart an existing container (refuses if busy unless --force)")
+    p_restart = sub.add_parser(
+        "restart", parents=[common], help="Restart an existing container (refuses if busy unless --force)"
+    )
     p_restart.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
     p_restart.add_argument("--force", action="store_true", help="Restart even if requests are in flight")
     p_restart.set_defaults(func=cmd_restart)
@@ -894,25 +968,44 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_upd = sub.add_parser("update", parents=[common], help="Pull latest image and recreate target container")
     p_upd.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
-    p_upd.add_argument("--reset-args", action="store_true", help="Rebuild from current flags/config instead of replaying saved CreateCommand")
+    p_upd.add_argument(
+        "--reset-args",
+        action="store_true",
+        help="Rebuild from current flags/config instead of replaying saved CreateCommand",
+    )
     _add_create_flags(p_upd, is_update=True)
     p_upd.set_defaults(func=cmd_update)
 
-    p_models = sub.add_parser("models", aliases=["list", "ls"], parents=[common], help="List models on the active engine (or --scan HF cache)")
-    p_models.add_argument("--reload", action="store_true", help="Reload presets.ini / radiance.yaml before listing")
-    p_models.add_argument("--scan", action="store_true", help="Scan HF cache directory instead of querying live server")
+    p_models = sub.add_parser(
+        "models",
+        aliases=["list", "ls"],
+        parents=[common],
+        help="List models on the active engine (or --scan HF cache)",
+    )
+    p_models.add_argument(
+        "--reload", action="store_true", help="Reload presets.ini / radiance.yaml before listing"
+    )
+    p_models.add_argument(
+        "--scan", action="store_true", help="Scan HF cache directory instead of querying live server"
+    )
     p_models.add_argument("--json", action="store_true", help="Print raw JSON output")
     p_models.set_defaults(func=cmd_models)
 
-    p_load = sub.add_parser("load", parents=[common], help="Load a model by number or ID on the active engine")
+    p_load = sub.add_parser(
+        "load", parents=[common], help="Load a model by number or ID on the active engine"
+    )
     p_load.add_argument("target", help="Model number (from `models`) or exact model ID")
     p_load.add_argument("--no-wait", action="store_true", help="Return immediately without waiting for load")
     p_load.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
     p_load.set_defaults(func=cmd_load)
 
-    p_unload = sub.add_parser("unload", parents=[common], help="Unload (or --park on Radiance) a model by number or ID")
+    p_unload = sub.add_parser(
+        "unload", parents=[common], help="Unload (or --park on Radiance) a model by number or ID"
+    )
     p_unload.add_argument("target", help="Model number (from `models`) or exact model ID")
-    p_unload.add_argument("--park", action="store_true", help="Radiance only: park model in host RAM instead of full unload")
+    p_unload.add_argument(
+        "--park", action="store_true", help="Radiance only: park model in host RAM instead of full unload"
+    )
     p_unload.add_argument("--no-wait", action="store_true", help="Return immediately without waiting")
     p_unload.add_argument("--timeout", type=float, default=60.0, help="Wait timeout in seconds (default: 60)")
     p_unload.set_defaults(func=cmd_unload)
@@ -922,36 +1015,69 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Re-render & reload config on active engine, or cycle a specific model",
     )
-    p_reload.add_argument("target", nargs="?", default=None, help="Optional model number or ID to unload + reload + load")
+    p_reload.add_argument(
+        "target", nargs="?", default=None, help="Optional model number or ID to unload + reload + load"
+    )
     p_reload.add_argument("--no-wait", action="store_true", help="Return immediately after triggering load")
-    p_reload.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
-    p_reload.add_argument("--force-render", action="store_true", help="Force regeneration even if presets.ini is newer than YAML")
+    p_reload.add_argument(
+        "--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)"
+    )
+    p_reload.add_argument(
+        "--force-render",
+        action="store_true",
+        help="Force regeneration even if presets.ini is newer than YAML",
+    )
     p_reload.set_defaults(func=cmd_reload)
 
-    p_par = sub.add_parser("parallel", parents=[common], help="Set client parallelism live (Radiance) or re-render presets.ini (llama.cpp)")
+    p_par = sub.add_parser(
+        "parallel",
+        parents=[common],
+        help="Set client parallelism live (Radiance) or re-render presets.ini (llama.cpp)",
+    )
     p_par.add_argument("count", type=int, help="Target concurrent client slots (e.g. 3 or 4)")
-    p_par.add_argument("model", nargs="?", default=None, help="Optional model ID/number (Radiance per-model cap)")
+    p_par.add_argument(
+        "model", nargs="?", default=None, help="Optional model ID/number (Radiance per-model cap)"
+    )
     p_par.set_defaults(func=cmd_parallel)
 
-    p_cfg = sub.add_parser("config", parents=[common], help="Manage master models-config.yaml (init, render, scan, show)")
+    p_cfg = sub.add_parser(
+        "config", parents=[common], help="Manage master models-config.yaml (init, render, scan, show)"
+    )
     cfg_sub = p_cfg.add_subparsers(dest="config_action", required=True)
 
-    p_cfg_init = cfg_sub.add_parser("init", parents=[common], help="Create ~/.config/llama-handler/models-config.yaml from skeleton")
+    p_cfg_init = cfg_sub.add_parser(
+        "init", parents=[common], help="Create ~/.config/llama-handler/models-config.yaml from skeleton"
+    )
     p_cfg_init.add_argument("--force", action="store_true", help="Overwrite existing config file")
     p_cfg_init.set_defaults(func=cmd_config)
 
-    p_cfg_render = cfg_sub.add_parser("render", parents=[common], help="Render presets.ini and/or radiance.yaml from master YAML")
-    p_cfg_render.add_argument("--engine", choices=["all", "llama", "radiance"], default="all", help="Which config(s) to render (default: all)")
-    p_cfg_render.add_argument("--parallel", "-P", type=int, default=None, help="Override parallelism for this render")
+    p_cfg_render = cfg_sub.add_parser(
+        "render", parents=[common], help="Render presets.ini and/or radiance.yaml from master YAML"
+    )
+    p_cfg_render.add_argument(
+        "--engine",
+        choices=["all", "llama", "radiance"],
+        default="all",
+        help="Which config(s) to render (default: all)",
+    )
+    p_cfg_render.add_argument(
+        "--parallel", "-P", type=int, default=None, help="Override parallelism for this render"
+    )
     p_cfg_render.add_argument("--lan", action="store_true", help="Render Radiance server.host as 0.0.0.0")
-    p_cfg_render.add_argument("--force", action="store_true", help="Overwrite even if target is newer than master YAML")
+    p_cfg_render.add_argument(
+        "--force", action="store_true", help="Overwrite even if target is newer than master YAML"
+    )
     p_cfg_render.set_defaults(func=cmd_config)
 
-    p_cfg_scan = cfg_sub.add_parser("scan", parents=[common], help="Scan HF cache and show discovered models and compatible engines")
+    p_cfg_scan = cfg_sub.add_parser(
+        "scan", parents=[common], help="Scan HF cache and show discovered models and compatible engines"
+    )
     p_cfg_scan.add_argument("--json", action="store_true", help="Print scan results as JSON")
     p_cfg_scan.set_defaults(func=cmd_config)
 
-    p_cfg_show = cfg_sub.add_parser("show", parents=[common], help="Show resolved master config paths, hardware profile, and models")
+    p_cfg_show = cfg_sub.add_parser(
+        "show", parents=[common], help="Show resolved master config paths, hardware profile, and models"
+    )
     p_cfg_show.set_defaults(func=cmd_config)
 
     return parser

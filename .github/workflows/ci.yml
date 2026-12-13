@@ -9,8 +9,20 @@ permissions:
   contents: read
 
 jobs:
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   lint-and-test:
-    name: Lint & Test (Python ${{ matrix.python-version }})
+    name: Lint, Typecheck & Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,8 +42,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --python ${{ matrix.python-version }} --group dev
 
-      - name: Lint with ruff
+      - name: Lint with ruff (incl. bandit S rules)
         run: uv run --python ${{ matrix.python-version }} ruff check src tests
+
+      - name: Type check with ty
+        run: uv run --python ${{ matrix.python-version }} ty check src
 
       - name: Run pytest
         run: uv run --python ${{ matrix.python-version }} pytest -v
@@ -41,7 +56,7 @@ jobs:
         run: uv build
 
   arch-package-check:
-    name: Arch Linux PKGBUILD check
+    name: Arch Linux PKGBUILD & namcap check
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
@@ -50,13 +65,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Arch build dependencies
+      - name: Install Arch build & audit dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git python python-yaml python-jinja python-build \
+            git namcap python python-yaml python-jinja python-build \
             python-installer python-wheel python-hatchling python-pytest
 
-      - name: Build & check Arch package with makepkg
+      - name: Build, test & audit Arch package with makepkg + namcap
         run: |
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
@@ -68,4 +83,5 @@ jobs:
             cd /tmp/aur-build
             makepkg --noconfirm
             ls -lh *.pkg.tar.*
+            namcap PKGBUILD *.pkg.tar.*
           "

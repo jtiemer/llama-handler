@@ -126,8 +126,8 @@ def test_detect_live_engine_distinguishes_radiance_and_llama(monkeypatch):
     monkeypatch.setattr(
         engines,
         "try_api",
-        lambda host, port, method, path, **kw: {"data": [{"id": "a", "owned_by": "llamacpp"}]}
-        if path == "/models"
-        else None,
+        lambda host, port, method, path, **kw: (
+            {"data": [{"id": "a", "owned_by": "llamacpp"}]} if path == "/models" else None
+        ),
     )
     assert engines.detect_live_engine("127.0.0.1", 8080) == "llama"

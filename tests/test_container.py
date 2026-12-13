@@ -80,7 +80,9 @@ def test_stop_other_running_targets_refuses_busy_unless_forced(monkeypatch):
     monkeypatch.setattr(
         container,
         "check_engine_busy",
-        lambda host, port, engine: BusyReport(busy=True, in_flight=2, waiting=0, details=["m1: 2 active slot(s)"]),
+        lambda host, port, engine: BusyReport(
+            busy=True, in_flight=2, waiting=0, details=["m1: 2 active slot(s)"]
+        ),
     )
     monkeypatch.setattr(container, "run_cmd", lambda cmd, **kw: stopped.append(" ".join(cmd)))
 
