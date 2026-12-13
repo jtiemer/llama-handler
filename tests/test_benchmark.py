@@ -1369,6 +1369,126 @@ def test_tasks_md_update_cadence_and_subagent_reminder_hook(tmp_path: Path) -> N
         assert "Immediately after EVERY `subagent` call returns" in doc
 
 
+def test_default_workspace_root_uses_cwd_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    opts = config.BenchmarkOptions()
+    assert opts.workspace_root is None
+    assert run_benchmark._effective_workspace_root(opts) == (tmp_path / "benchmark").resolve()
+
+    out_dir = tmp_path / "custom-out"
+    opts_out = config.BenchmarkOptions(output_dir=out_dir)
+    assert run_benchmark._effective_workspace_root(opts_out) == (out_dir / "benchmark").resolve()
+
+
+def test_compaction_at_context_ceiling_and_incomplete_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auto_compact_calls: list[bool] = []
+    manual_compact_calls: list[str | None] = []
+    ctx_seq = [195_000, 90_000, 95_000]
+
+    class _CeilingClient:
+        def __init__(self, cmd, *, cwd, env, transcript, stderr_log, turn_timeout_s, verbose, on_event=None):
+            del cmd, cwd, env, transcript, stderr_log, turn_timeout_s, verbose, on_event
+            self._turn = 0
+
+        def start(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        def set_auto_compaction(self, enabled: bool) -> None:
+            auto_compact_calls.append(enabled)
+
+        def compact(self, custom_instructions: str | None = None, *, timeout: float = 300.0) -> bool:
+            del timeout
+            manual_compact_calls.append(custom_instructions)
+            return True
+
+        def send_prompt(self, message: str, *, timeout=None) -> pi_runner.TurnResult:
+            del message, timeout
+            self._turn += 1
+            return pi_runner.TurnResult(settled=True, length_truncated=(self._turn == 1))
+
+        def get_context_tokens(self) -> int:
+            return ctx_seq.pop(0) if ctx_seq else 95_000
+
+        def abort(self) -> None:
+            pass
+
+    monkeypatch.setattr(run_benchmark, "PiRpcClient", _CeilingClient)
+    opts = config.BenchmarkOptions(
+        skip_metrics=True,
+        skip_referee=True,
+        max_turns=2,
+        min_context_tokens=150_000,
+        paper=tmp_path / "missing.pdf",
+        quiet=True,
+    )
+    entry = run_benchmark.run_one_test(
+        test="text",
+        cs_name="p4",
+        opts=opts,
+        engine=None,
+        agent_dir=tmp_path / "agent",
+        session_dir=tmp_path / "sessions",
+        root=tmp_path / "run",
+        output_dir=tmp_path / "out",
+        model_id="stub-model",
+        log=lambda _m: None,
+        context_window=200_000,
+    )
+    assert auto_compact_calls == [False, True]
+    assert len(manual_compact_calls) == 1
+    assert entry["turns"][0]["length_truncated"] is True
+    assert entry["status"] == "incomplete"
+    assert any("mission incomplete" in w for w in entry["warnings"])
+    assert any("review.pdf" in w for w in entry["warnings"])
+
+
+def test_interactive_cleanup_prompt_on_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        pi_runner,
+        "detect_engine",
+        lambda _url: (_ for _ in ()).throw(SystemExit(1)),
+    )
+    monkeypatch.setattr(run_benchmark, "_should_prompt_cleanup", lambda _opts: True)
+    answers = iter(["y"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+
+    out_dir = tmp_path / "out"
+    metrics_dir = tmp_path / "metrics"
+    rc = run_benchmark.main(
+        [
+            "--test",
+            "text",
+            "--stub-pi",
+            "--skip-metrics",
+            "--skip-referee",
+            "--paper",
+            str(tmp_path / "missing.pdf"),
+            "--max-turns",
+            "4",
+            "--output-dir",
+            str(out_dir),
+            "--metrics-dir",
+            str(metrics_dir),
+            "--quiet",
+        ]
+    )
+    assert rc == 0
+    # Exported artifact dir remains under `<out_dir>/benchmark/<STAMP>-text`,
+    # while the working `<STAMP>` dir was cleaned up.
+    bench_dir = out_dir / "benchmark"
+    artifact_dirs = list(bench_dir.glob("*-text"))
+    run_dirs = [p for p in bench_dir.iterdir() if p.is_dir() and run_benchmark._STAMP_DIR_RE.match(p.name)]
+    assert len(artifact_dirs) == 1
+    assert (artifact_dirs[0] / "review.pdf").is_file()
+    assert run_dirs == []
+    assert list((metrics_dir / "benchmark").glob("run-summary-*.json"))
+
+
 # ---------------------------------------------------------------------------
 # Env-gated end-to-end benchmark tests
 # ---------------------------------------------------------------------------

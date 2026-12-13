@@ -462,6 +462,7 @@ class PiRpcError(RuntimeError):
 class TurnResult:
     settled: bool = False
     aborted: bool = False
+    length_truncated: bool = False
     events: int = 0
     errors: list[str] = field(default_factory=list)
 
@@ -586,6 +587,8 @@ class PiRpcClient:
             "extension_error",
             "compaction_start",
             "compaction_end",
+            "manual_compaction_start",
+            "manual_compaction_end",
         }:
             extra = ""
             if etype == "agent_settled":
@@ -646,9 +649,12 @@ class PiRpcClient:
             # pi settles error turns normally (stopReason=error); surface them so the
             # orchestrator can fail fast instead of looping on empty turns.
             msg = obj.get("message") or {}
-            if msg.get("stopReason") == "error":
+            stop_reason = msg.get("stopReason")
+            if stop_reason == "error":
                 detail = str(msg.get("errorMessage") or "turn ended with an error").strip()
                 result.errors.append(f"turn ended with engine error: {detail}")
+            elif stop_reason == "length":
+                result.length_truncated = True
         elif etype == "extension_error":
             result.errors.append(f"extension error: {obj.get('error') or obj.get('message') or obj}")
 
@@ -761,12 +767,24 @@ class PiRpcClient:
         return text if isinstance(text, str) else None
 
     def set_auto_compaction(self, enabled: bool) -> None:
-        # The benchmark WANTS context growth past 150k; compaction would
-        # silently reset it. Best-effort: some pi versions reject the call.
+        # Start with compaction disabled so context grows past --min-context, then
+        # re-enable once the target is met or context nears the model window.
         try:
             self.command("set_auto_compaction", timeout=30.0, enabled=enabled)
         except PiRpcError as exc:
             print(f"    [pi] warning: set_auto_compaction({enabled}) failed: {exc}", flush=True)
+
+    def compact(self, custom_instructions: str | None = None, *, timeout: float = 300.0) -> bool:
+        """Trigger manual RPC compaction to reclaim context window headroom."""
+        args: dict[str, Any] = {}
+        if custom_instructions:
+            args["customInstructions"] = custom_instructions
+        try:
+            self.command("compact", timeout=timeout, **args)
+            return True
+        except PiRpcError as exc:
+            print(f"    [pi] warning: compact failed: {exc}", flush=True)
+            return False
 
     def abort(self) -> None:
         with contextlib.suppress(PiRpcError):

@@ -11,6 +11,11 @@ config schema evolve; `1.0.0` once declared stable).
 ## [0.2.1] - 2026-12-14
 
 ### Added
+- **pi-agent benchmark harness (working-directory workspaces & interactive cleanup)**: default
+  workspace root moved from `/tmp/lh-bench` to `<output-dir or cwd>/benchmark/<STAMP>/` (already
+  gitignored via `/benchmark/`). On successful interactive completion, prompts to delete the
+  working `<STAMP>/` folder while keeping exported `<TIMESTAMP>-{text,coding}/` deliverables and
+  metrics (`--clean` deletes automatically; `--keep-workspace` / `--no-clean` skips prompting).
 - **pi-agent benchmark harness (`--resume` / `BENCH_RESUME`)**: resume interrupted benchmark runs
   from an existing run directory or `--resume latest`; skips already-completed tests in
   `run-summary.json`, preserves existing git workspaces/worktrees/branches, locates and repairs
@@ -30,6 +35,12 @@ config schema evolve; `1.0.0` once declared stable).
   single-writer.
 
 ### Fixed
+- **pi-agent benchmark harness (context-ceiling compaction & incomplete status)**: re-enables
+  auto-compaction once `--min-context` (or 85% of the model context window) is reached and triggers
+  manual RPC `compact` at ≥90% or on `stopReason=length`, preventing sessions from stalling at the
+  200k ceiling. Tests that exhaust turns with open unblocked tasks, missing `BENCHMARK_SUMMARY.md`,
+  or (for `text`) missing `review.pdf` are now marked `incomplete` (exit code `1`, resumable via
+  `--resume`) instead of `ok`.
 - **pi-agent benchmark harness**: passes `--thinking` to pi explicitly (default `high`, override
   via `--thinking` / `BENCH_THINKING`); pi's own default thinking level `medium` is rejected with
   HTTP 400 by engine chat templates that do not implement it (e.g. Radiance's Qwen4 template

@@ -74,7 +74,7 @@ class BenchmarkOptions:
     test_cmd: str = ".venv/bin/python -m pytest"  # code-test suite command
     shallow: int | None = None  # clone depth (smoke runs); None = full history
     paper: Path = DEFAULT_PAPER
-    workspace_root: Path = Path("/tmp/lh-bench")
+    workspace_root: Path | None = None  # None -> <output_dir or cwd>/benchmark
     output_dir: Path | None = None  # None -> caller's current working directory
     metrics_dir: Path | None = None  # None -> llama_handler.common.DEFAULT_METRICS_DIR
     min_context_tokens: int = 150_000
@@ -87,6 +87,7 @@ class BenchmarkOptions:
     metrics_selftest: bool = False
     pdf_selftest: bool = False
     clean_workspace: bool = False
+    keep_workspace: bool = False  # never delete and never prompt on success
     resume: str | None = None  # run dir path or "latest" to resume an interrupted run
     resume_fresh_session: bool = False  # resume workspace with a fresh pi session
     python_version: str = "3.14"
