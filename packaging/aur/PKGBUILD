@@ -1,0 +1,59 @@
+# Maintainer: jtiemer <https://github.com/jtiemer/llama-handler>
+pkgname=llama-handler-git
+_pkgname=llama-handler
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="Manage llama.cpp (ROCm/Vulkan) and Radiance podman containers and live multi-model fleets"
+arch=('any')
+url="https://github.com/jtiemer/llama-handler"
+license=('GPL-3.0-or-later')
+depends=(
+  'python>=3.10'
+  'python-yaml'
+  'python-jinja'
+  'podman'
+)
+makedepends=(
+  'git'
+  'python-build'
+  'python-installer'
+  'python-wheel'
+  'python-hatchling'
+)
+checkdepends=(
+  'python-pytest'
+)
+optdepends=(
+  'python-huggingface-hub: download Hugging Face models into the shared HF cache'
+)
+provides=("${_pkgname}")
+conflicts=("${_pkgname}")
+source=("${_pkgname}::git+https://github.com/jtiemer/llama-handler.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "${srcdir}/${_pkgname}"
+  if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+  else
+    printf "0.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+build() {
+  cd "${srcdir}/${_pkgname}"
+  python -m build --wheel --no-isolation
+}
+
+check() {
+  cd "${srcdir}/${_pkgname}"
+  PYTHONPATH=src pytest -q
+}
+
+package() {
+  cd "${srcdir}/${_pkgname}"
+  python -m installer --destdir="${pkgdir}" dist/*.whl
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 examples/models-config.yaml "${pkgdir}/usr/share/doc/${_pkgname}/models-config.example.yaml"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${_pkgname}/README.md"
+}
