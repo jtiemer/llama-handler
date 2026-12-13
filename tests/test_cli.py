@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
+import pytest
+
 from llama_handler import cli
 from llama_handler.cli import build_parser, cmd_capabilities
-from llama_handler.common import resolve_target
+from llama_handler.common import parse_env_port, resolve_target
 
 
 def test_target_aliases():
@@ -95,3 +101,34 @@ def test_update_replay_silent_when_no_rebuild_flags(monkeypatch, capsys):
     cli.cmd_update(args)
 
     assert "ignoring rebuild-only flag(s)" not in capsys.readouterr().err
+
+
+def test_parse_env_port_valid_and_invalid(monkeypatch, capsys):
+    monkeypatch.delenv("LLAMA_HANDLER_PORT", raising=False)
+    assert parse_env_port("LLAMA_HANDLER_PORT", 8080) == 8080
+
+    monkeypatch.setenv("LLAMA_HANDLER_PORT", "9090")
+    assert parse_env_port("LLAMA_HANDLER_PORT", 8080) == 9090
+
+    for bad in ("abc", "", "0", "70000", "-5"):
+        monkeypatch.setenv("LLAMA_HANDLER_PORT", bad)
+        with pytest.raises(SystemExit) as exc:
+            parse_env_port("LLAMA_HANDLER_PORT", 8080)
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert err.startswith("error: invalid LLAMA_HANDLER_PORT:")
+        assert "Traceback" not in err
+
+
+def test_invalid_port_env_cli_clean_error():
+    env = dict(os.environ, LLAMA_HANDLER_PORT="abc")
+    res = subprocess.run(
+        [sys.executable, "-m", "llama_handler", "status"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert "error: invalid LLAMA_HANDLER_PORT: 'abc'" in res.stderr
+    assert "Traceback" not in res.stderr
