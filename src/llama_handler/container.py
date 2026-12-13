@@ -1,0 +1,341 @@
+"""Podman container lifecycle, command builders, port auto-detection, and safe engine switching."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+from typing import Any
+
+from llama_handler.common import (
+    DEFAULT_RADIANCE_API_KEY_ENV,
+    TARGETS,
+    die,
+    run_cmd,
+)
+from llama_handler.config import (
+    MasterConfig,
+    bundled_data_path,
+    get_radiance_image,
+    get_radiance_seccomp,
+    resolve_seccomp_opt,
+)
+from llama_handler.engines import (
+    check_engine_busy,
+    detect_live_engine,
+    get_radiance_api_key,
+)
+from llama_handler.hardware import HardwareProfile
+
+
+def container_exists(name: str) -> bool:
+    res = run_cmd(["podman", "container", "exists", name], capture=True, check=False)
+    return res.returncode == 0
+
+
+def container_info(name: str) -> dict[str, Any] | None:
+    if not container_exists(name):
+        return None
+    res = run_cmd(["podman", "inspect", name], capture=True, check=True)
+    data = json.loads(res.stdout)
+    return data[0] if data else None
+
+
+def host_ports_from_info(info: dict[str, Any]) -> list[int]:
+    """Host-side published ports from a `podman inspect` document.
+
+    Also inspects `--network host` containers (e.g. Radiance) by reading
+    `server.port` / `--port` or recorded labels if no NAT bindings exist.
+    """
+    ports = info.get("NetworkSettings", {}).get("Ports") or {}
+    result: list[int] = []
+    for bindings in ports.values():
+        for binding in bindings or []:
+            host_port = binding.get("HostPort")
+            if host_port:
+                try:
+                    result.append(int(host_port))
+                except ValueError:
+                    continue
+    if result:
+        return sorted(set(result))
+
+    labels = info.get("Config", {}).get("Labels") or {}
+    label_port = labels.get("llama-handler.port")
+    if label_port:
+        try:
+            return [int(label_port)]
+        except ValueError:
+            pass
+    return []
+
+
+def print_container_logs(name: str, tail: int = 30) -> None:
+    res = run_cmd(["podman", "logs", "--tail", str(tail), name], capture=True, check=False)
+    out = ((res.stdout or "") + (res.stderr or "")).strip()
+    if out:
+        print(f"--- last {tail} log lines of '{name}' ---", file=sys.stderr)
+        print(out, file=sys.stderr)
+
+
+def find_running_targets(exclude: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+    """Return `[(target_name, inspect_info), ...]` for all running managed containers."""
+    running: list[tuple[str, dict[str, Any]]] = []
+    for target, cfg in TARGETS.items():
+        if target == exclude:
+            continue
+        info = container_info(cfg["container"])
+        if info and info.get("State", {}).get("Running"):
+            running.append((target, info))
+    return running
+
+
+def preflight_port_and_engine(
+    host: str,
+    port: int,
+) -> tuple[int, str | None]:
+    """Detect the live engine on `host:port`, falling back to any running container's port.
+
+    Returns `(effective_port, engine)` where `engine` is `"llama"`, `"radiance"`, or `None`.
+    """
+    engine = detect_live_engine(host, port)
+    if engine is not None:
+        return port, engine
+
+    for target, info in find_running_targets():
+        for candidate_port in host_ports_from_info(info):
+            if candidate_port == port:
+                continue
+            cand_engine = detect_live_engine(host, candidate_port)
+            if cand_engine is not None:
+                cname = TARGETS[target]["container"]
+                print(
+                    f"Note: port {port} is unreachable; using port {candidate_port} published by '{cname}'.",
+                    file=sys.stderr,
+                )
+                return candidate_port, cand_engine
+    return port, None
+
+
+def stop_other_running_targets(
+    desired_target: str,
+    host: str,
+    default_port: int,
+    *,
+    force: bool = False,
+) -> None:
+    """Stop any other running managed container if idle; fail with warning if busy.
+
+    If `force=True`, stop even when active requests are detected.
+    """
+    others = find_running_targets(exclude=desired_target)
+    if not others:
+        return
+
+    for other_target, info in others:
+        cfg = TARGETS[other_target]
+        cname = cfg["container"]
+        other_engine = cfg["engine"]
+        ports = host_ports_from_info(info)
+        probe_port = ports[0] if ports else default_port
+
+        busy = check_engine_busy(host, probe_port, other_engine)
+        if busy.busy and not force:
+            detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
+            print(
+                f"Warning: '{cname}' ({other_target}) is currently BUSY ({detail_str}).",
+                file=sys.stderr,
+            )
+            die(
+                f"refusing to stop busy container '{cname}' to start '{desired_target}'. "
+                "Wait for requests to finish, or pass --force to stop it anyway."
+            )
+
+        if busy.busy and force:
+            detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
+            print(
+                f"Warning: --force specified; stopping busy container '{cname}' ({detail_str})...",
+                file=sys.stderr,
+            )
+        else:
+            print(f"Stopping idle container '{cname}' ({other_target}) before starting '{desired_target}'...")
+        run_cmd(["podman", "stop", cname])
+
+
+def build_llama_create_cmd(
+    target: str,
+    *,
+    port: int,
+    hf_cache: Path,
+    preset_file: str,
+    models_max: int | None,
+    memory_margin: int | None,
+    extra_args: list[str],
+    lan: bool = False,
+    restart: str | None = None,
+    hardware: HardwareProfile | None = None,
+) -> list[str]:
+    """Build `podman run -d ...` argv for `llama-rocm` or `llama-vulkan`."""
+    cfg = TARGETS[target]
+    cache_path = str(hf_cache.expanduser().resolve())
+    cmd: list[str] = [
+        "podman",
+        "run",
+        "-d",
+        "--name",
+        cfg["container"],
+        "--label",
+        f"llama-handler.target={target}",
+        "--label",
+        f"llama-handler.port={port}",
+    ]
+    for dev in cfg["devices"]:
+        cmd.extend(["--device", dev])
+    cmd.extend(cfg["run_opts"])
+
+    # Hardware-specific env vars (e.g., Strix Halo unified-memory ROCm tuning).
+    if hardware is not None and target == "llama-rocm":
+        for k, v in hardware.llama_extra_env.items():
+            cmd.extend(["-e", f"{k}={v}"])
+
+    if restart:
+        cmd.extend(["--restart", restart])
+
+    cmd.extend(
+        [
+            "-v",
+            f"{cache_path}:/root/.cache/huggingface",
+            "-p",
+            f"{port}:8080" if lan else f"127.0.0.1:{port}:8080",
+            cfg["image"],
+            "--models-preset",
+            f"/root/.cache/huggingface/{preset_file}",
+            "--host",
+            "0.0.0.0",
+        ]
+    )
+    if lan:
+        print(
+            "Warning: --lan binds the API to 0.0.0.0; llama-server has no API authentication.",
+            file=sys.stderr,
+        )
+    if restart:
+        print(
+            "Note: --restart requires the podman-restart service to be enabled "
+            "(rootless: `systemctl --user enable --now podman-restart.service`).",
+            file=sys.stderr,
+        )
+    if models_max is not None:
+        cmd.extend(["--models-max", str(models_max)])
+    if memory_margin is not None:
+        cmd.extend(["--models-memory-margin", str(memory_margin)])
+    for extra in extra_args:
+        cmd.extend(shlex.split(extra))
+    return cmd
+
+
+def build_radiance_create_cmd(
+    *,
+    port: int,
+    hf_cache: Path,
+    radiance_config: Path,
+    cfg: MasterConfig | None = None,
+    lan: bool = False,
+    restart: str | None = None,
+    gpu_index: str | None = None,
+    seccomp: str | None = None,
+    extra_args: list[str] | None = None,
+    allow_keyless_lan: bool = False,
+) -> list[str]:
+    """Build `podman run -d ...` argv for the `radiance` fleet container.
+
+    Uses `--network host` so Radiance's loopback operator check works seamlessly
+    without rootlessport NAT masking the peer address, while binding `127.0.0.1`
+    by default (or `0.0.0.0` with `--lan`).
+    """
+    tcfg = TARGETS["radiance"]
+    image = get_radiance_image(cfg)
+    seccomp_setting = seccomp or get_radiance_seccomp(cfg)
+    seccomp_opt = resolve_seccomp_opt(seccomp_setting)
+
+    api_key = get_radiance_api_key()
+    if lan and not api_key and not allow_keyless_lan:
+        die(
+            f"--lan with Radiance requires {DEFAULT_RADIANCE_API_KEY_ENV} to be set in your environment "
+            "(or pass --allow-keyless-lan on a trusted LAN)."
+        )
+    if lan and not api_key and allow_keyless_lan:
+        print(
+            "Warning: --lan without RADIANCE_API_KEY exposes Radiance on 0.0.0.0 without authentication.",
+            file=sys.stderr,
+        )
+
+    hub_path = str((hf_cache.expanduser().resolve() / "hub"))
+    rad_cfg_path = str(radiance_config.expanduser().resolve())
+    data_dir = str(bundled_data_path("gemma3.jinja").parent.resolve())
+
+    cmd: list[str] = [
+        "podman",
+        "run",
+        "-d",
+        "--name",
+        tcfg["container"],
+        "--label",
+        "llama-handler.target=radiance",
+        "--label",
+        f"llama-handler.port={port}",
+        "--network",
+        "host",
+        "--stop-timeout",
+        "60",
+    ]
+    for dev in tcfg["devices"]:
+        cmd.extend(["--device", dev])
+    cmd.extend(tcfg["run_opts"])
+    cmd.extend(["--security-opt", seccomp_opt])
+
+    if restart:
+        cmd.extend(["--restart", restart])
+        print(
+            "Note: --restart requires the podman-restart service to be enabled "
+            "(rootless: `systemctl --user enable --now podman-restart.service`).",
+            file=sys.stderr,
+        )
+
+    if api_key:
+        # Pass via -e NAME (reads from current process env so key stays out of CreateCommand argv!)
+        cmd.extend(["-e", DEFAULT_RADIANCE_API_KEY_ENV])
+
+    # GPU selection (e.g. ROCR_VISIBLE_DEVICES=0)
+    effective_gpu = gpu_index
+    if effective_gpu is None and cfg is not None:
+        rad_sec = cfg.raw.get("radiance") or {}
+        if isinstance(rad_sec, dict) and rad_sec.get("gpu") is not None:
+            effective_gpu = str(rad_sec["gpu"])
+    if effective_gpu is None:
+        effective_gpu = os.environ.get("RADIANCE_GPU")
+    if effective_gpu is not None and str(effective_gpu) != "":
+        cmd.extend(["-e", f"ROCR_VISIBLE_DEVICES={effective_gpu}"])
+
+    # Mount HF hub cache read-only at /models (relative symlinks inside hub/ stay valid).
+    # Mount generated radiance.yaml read-only at /etc/radiance/radiance.yaml.
+    # Mount bundled chat templates read-only at /chat-templates.
+    cmd.extend(
+        [
+            "-v",
+            f"{hub_path}:/models:ro",
+            "-v",
+            f"{rad_cfg_path}:/etc/radiance/radiance.yaml:ro",
+            "-v",
+            f"{data_dir}:/chat-templates:ro",
+            image,
+            "--config",
+            "/etc/radiance/radiance.yaml",
+        ]
+    )
+
+    for extra in extra_args or []:
+        cmd.extend(shlex.split(extra))
+    return cmd

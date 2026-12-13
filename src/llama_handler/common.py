@@ -1,0 +1,134 @@
+"""Shared constants, backend definitions, and error/subprocess helpers."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, NoReturn
+
+DEFAULT_HOST = os.environ.get("LLAMA_HANDLER_HOST", "127.0.0.1")
+DEFAULT_PORT = int(os.environ.get("LLAMA_HANDLER_PORT", "8080"))
+DEFAULT_HF_CACHE = os.environ.get(
+    "LLAMA_HANDLER_HF_CACHE",
+    str(Path.home() / ".cache" / "huggingface"),
+)
+DEFAULT_PRESET_REL = "presets.ini"
+
+_XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+DEFAULT_CONFIG_PATH = os.environ.get(
+    "LLAMA_HANDLER_CONFIG",
+    str(_XDG_CONFIG_HOME / "llama-handler" / "models-config.yaml"),
+)
+DEFAULT_RADIANCE_CONFIG_PATH = str(
+    _XDG_CONFIG_HOME / "llama-handler" / "generated" / "radiance.yaml"
+)
+DEFAULT_RADIANCE_IMAGE = os.environ.get(
+    "RADIANCE_IMAGE",
+    "docker.io/stilldeadcode/radiance:latest",
+)
+DEFAULT_RADIANCE_API_KEY_ENV = "RADIANCE_API_KEY"
+DEFAULT_LLAMA_ROCM_IMAGE = os.environ.get(
+    "LLAMA_HANDLER_ROCM_IMAGE",
+    "ghcr.io/ggml-org/llama.cpp:server-rocm",
+)
+DEFAULT_LLAMA_VULKAN_IMAGE = os.environ.get(
+    "LLAMA_HANDLER_VULKAN_IMAGE",
+    "ghcr.io/ggml-org/llama.cpp:server-vulkan",
+)
+
+ENV_VARS: list[tuple[str, str, str]] = [
+    ("LLAMA_HANDLER_HOST", DEFAULT_HOST, "inference server API host"),
+    ("LLAMA_HANDLER_PORT", str(DEFAULT_PORT), "inference server API / container port"),
+    ("LLAMA_HANDLER_HF_CACHE", DEFAULT_HF_CACHE, "host Hugging Face cache directory"),
+    ("LLAMA_HANDLER_CONFIG", DEFAULT_CONFIG_PATH, "master models-config.yaml path"),
+    ("RADIANCE_IMAGE", DEFAULT_RADIANCE_IMAGE, "Radiance container image"),
+    ("RADIANCE_API_KEY", "<unset>", "optional Radiance API key (required with --lan unless overridden)"),
+]
+
+# Canonical container targets. Every target corresponds to one podman container
+# and one engine family ("llama" or "radiance").
+TARGETS: dict[str, dict[str, Any]] = {
+    "llama-rocm": {
+        "engine": "llama",
+        "backend": "rocm",
+        "image": DEFAULT_LLAMA_ROCM_IMAGE,
+        "container": "llama-rocm",
+        "devices": ["/dev/kfd", "/dev/dri"],
+        # /dev/kfd access needs host group propagation and relaxed seccomp.
+        "run_opts": [
+            "--annotation",
+            "run.oci.keep_original_groups=1",
+            "--security-opt",
+            "seccomp=unconfined",
+            "--ipc=host",
+        ],
+    },
+    "llama-vulkan": {
+        "engine": "llama",
+        "backend": "vulkan",
+        "image": DEFAULT_LLAMA_VULKAN_IMAGE,
+        "container": "llama-vulkan",
+        "devices": ["/dev/dri"],
+        "run_opts": [],
+    },
+    "radiance": {
+        "engine": "radiance",
+        "backend": "rocm",
+        "image": DEFAULT_RADIANCE_IMAGE,
+        "container": "radiance",
+        "devices": ["/dev/kfd", "/dev/dri"],
+        "run_opts": [
+            "--init",
+            "--annotation",
+            "run.oci.keep_original_groups=1",
+            "--ulimit",
+            "memlock=-1",
+        ],
+    },
+}
+
+TARGET_ALIASES: dict[str, str] = {
+    "rocm": "llama-rocm",
+    "vulkan": "llama-vulkan",
+    "llama-rocm": "llama-rocm",
+    "llama-vulkan": "llama-vulkan",
+    "radiance": "radiance",
+}
+
+ALL_TARGET_CHOICES: list[str] = ["llama-rocm", "llama-vulkan", "radiance", "rocm", "vulkan"]
+
+
+def resolve_target(name: str) -> str:
+    """Resolve a CLI target name or legacy alias to its canonical target key."""
+    target = TARGET_ALIASES.get(name)
+    if target is None:
+        valid = ", ".join(sorted(TARGETS.keys()))
+        die(f"unknown target '{name}' (expected one of: {valid}; aliases: rocm, vulkan)")
+    return target
+
+
+def die(msg: str, code: int = 1) -> NoReturn:
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def run_cmd(
+    cmd: list[str],
+    capture: bool = False,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            cmd,
+            text=True,
+            capture_output=capture,
+            check=check,
+        )
+    except FileNotFoundError:
+        die(f"required command not found: {cmd[0]}")
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or "").strip()
+        detail = f": {stderr}" if stderr else f" (exit {exc.returncode})"
+        die(f"command failed: {' '.join(cmd)}{detail}", code=exc.returncode)
