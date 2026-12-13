@@ -46,6 +46,8 @@ paths:
 
 # Global defaults for llama.cpp (`[*]`) section in presets.ini
 llama:
+  # Set true to pass --no-webui to llama-server (useful if you only use external clients)
+  no_webui: false
   defaults:
     ctx-size: 65536
     batch-size: 2048

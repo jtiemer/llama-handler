@@ -79,7 +79,8 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 |---|---|
 | `capabilities` (`caps`, `help-all`) `[cmd]` | Generated CLI overview or full help for one command |
 | `hardware` (`hw`) `[--json]` | Detected AMD GPU profile (`r9700`, `strix-halo`, `generic`) |
-| `status` | Container states, published ports, active engine, loaded/sleeping models, busy/idle |
+| `status` | Container states, published ports, active engine, isolated Web UI URL, loaded/sleeping models, busy/idle |
+| `open` (`ui`) `[--print]` | Open active engine's Web UI on an isolated loopback origin (`127.0.0.1` llama vs `localhost` Radiance) |
 | `use` (`switch`) `<target>` | Switch engine: stop idle sibling, create/start target, wait for `/health` |
 | `create <target>` | Create + start (`--replace`, `--parallel`, `--lan`, `--restart`, `--memory-margin`, `--max-ram-gb`, `--health-timeout`, `--gpu`, `--seccomp`, `--extra`) |
 | `start` / `stop` / `restart` / `remove` (`rm`) | Container lifecycle (idle-checked; `--force` overrides; `start --no-create`) |

@@ -13,7 +13,7 @@ from llama_handler.cli.containers import (
     cmd_update,
     cmd_use,
 )
-from llama_handler.cli.hardware_cmd import cmd_capabilities, cmd_hardware, cmd_status
+from llama_handler.cli.hardware_cmd import cmd_capabilities, cmd_hardware, cmd_open, cmd_status
 from llama_handler.cli.main import build_parser, main
 from llama_handler.cli.metrics_cmd import cmd_metrics
 from llama_handler.cli.models import (
@@ -34,6 +34,7 @@ __all__ = [
     "cmd_logs",
     "cmd_metrics",
     "cmd_models",
+    "cmd_open",
     "cmd_parallel",
     "cmd_reload",
     "cmd_remove",

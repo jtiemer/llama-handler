@@ -394,3 +394,26 @@ def test_config_import_webui_cli(tmp_path: Path, capsys):
         "theme": "dark",
         "systemMessage": "be concise",
     }
+
+
+def test_cmd_open_uses_isolated_origin_and_no_webui_flag(monkeypatch, capsys):
+    from llama_handler.cli import hardware_cmd
+
+    opened: list[str] = []
+    monkeypatch.setattr(hardware_cmd, "preflight_port_and_engine", lambda h, p: (8080, "radiance"))
+    monkeypatch.setattr(hardware_cmd.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    parser = build_parser()
+    cli.cmd_open(parser.parse_args(["open", "--print"]))
+    assert "http://localhost:8080/" in capsys.readouterr().out
+    assert opened == []
+
+    cli.cmd_open(parser.parse_args(["ui"]))
+    assert opened == ["http://localhost:8080/"]
+
+    monkeypatch.setattr(hardware_cmd, "preflight_port_and_engine", lambda h, p: (8080, "llama"))
+    cli.cmd_open(parser.parse_args(["open"]))
+    assert opened[-1] == "http://127.0.0.1:8080/"
+
+    upd_args = parser.parse_args(["update", "llama-rocm", "--no-webui"])
+    assert "--no-webui" in containers._ignored_update_replay_flags(upd_args)

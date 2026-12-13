@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import webbrowser
 
 from llama_handler import __version__
 from llama_handler.cli.helpers import _maybe_load_config
@@ -15,7 +16,12 @@ from llama_handler.container import (
     image_name_from_info,
     preflight_port_and_engine,
 )
-from llama_handler.engines import check_engine_busy, fetch_models_raw, normalize_models
+from llama_handler.engines import (
+    check_engine_busy,
+    engine_webui_url,
+    fetch_models_raw,
+    normalize_models,
+)
 from llama_handler.hardware import detect_hardware, profile_as_dict
 from llama_handler.http_client import api_url
 
@@ -131,7 +137,22 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(
         f"  reachable [{engine}] ({len(models)} models available, {len(active)} active{warm_str}{busy_str})"
     )
+    print(f"  web UI:   {engine_webui_url(args.host, eff_port, engine)}")
     for mid in active:
         print(f"  active:   {mid}")
     for m in warm:
         print(f"  {m.status:<8}: {m.id}")
+
+
+def cmd_open(args: argparse.Namespace) -> None:
+    """Open (or print) the active engine's Web UI using an isolated loopback origin."""
+    eff_port, engine = preflight_port_and_engine(args.host, args.port)
+    if engine is None:
+        die(
+            f"cannot reach any llama.cpp or Radiance server at http://{args.host}:{args.port}. "
+            "Run `llama-handler status` or `llama-handler use <llama-rocm|llama-vulkan|radiance>`."
+        )
+    url = engine_webui_url(args.host, eff_port, engine)
+    print(f"Web UI ({engine}): {url}")
+    if not getattr(args, "print_only", False):
+        webbrowser.open(url)

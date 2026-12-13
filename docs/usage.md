@@ -70,7 +70,7 @@ On the first interactive TTY invocation of `use`, `create`, `start`, `config ren
 
 ### Container Lifecycle
 
-Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu INDEX` (Radiance), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`.
+Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu INDEX` (Radiance), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--no-webui` (llama; also configurable via `llama.no_webui: true`), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`.
 
 | Command | Behavior |
 |---|---|
@@ -82,7 +82,8 @@ Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default 
 | `remove` (`rm`) `<target>` | `<runtime> rm -f <container>`. |
 | `logs <target> [--tail N] [-f]` | Shows last `N` lines (default `50`) or streams with `-f/--follow`. |
 | `update <target> [--reset-args]` | Pulls latest image, stops idle siblings, removes & recreates container. Replays saved podman `CreateCommand` (incl. absolute paths) unless `--reset-args` and warns on ignored rebuild-only flags; on Docker rebuilds from flags/config. |
-| `status` | Lists all 3 containers, runtime, published ports, live engine reachability, active/sleeping/parked models, and busy/idle count. |
+| `status` | Lists all 3 containers, runtime, published ports, live engine reachability, isolated Web UI URL, active/sleeping/parked models, and busy/idle count. |
+| `open` (`ui`) `[--print]` | Opens (or prints) the active engine's Web UI using distinct loopback origins (`http://127.0.0.1:<port>/` for llama.cpp vs `http://localhost:<port>/` for Radiance) so browser caches / Service Workers never collide across engine switches. |
 | `hardware` (`hw`) `[--json]` | Prints detected AMD GPU profile, GFX target, VRAM/RAM, parallelism, and tuning notes. |
 
 **Port readiness & health gate:** Before creating/starting/replaying, `llama-handler` probes the target port: active listeners fail fast after a 5s teardown grace; lingering kernel TCP `TIME_WAIT` sockets are waited out cleanly. Post-start `/health` polling (`30s` llama, `45s` radiance, or `--health-timeout`) aborts immediately with container logs if the container exits.

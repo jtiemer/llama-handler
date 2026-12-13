@@ -265,6 +265,22 @@ def test_build_cmds_apply_memory_limit_and_vram_margin(tmp_path: Path, monkeypat
     idx = llama_with_webui.index("--webui-config-file")
     assert llama_with_webui[idx + 1] == "/etc/llama-handler/llama-webui.json"
 
+    llama_no_webui = container.build_llama_create_cmd(
+        "llama-rocm",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=2048,
+        extra_args=[],
+        webui_config_path=webui_json,
+        no_webui=True,
+        runtime="podman",
+    )
+    assert "--no-webui" in llama_no_webui
+    assert "--webui-config-file" not in llama_no_webui
+    assert f"{webui_json.resolve()}:/etc/llama-handler/llama-webui.json:ro" not in llama_no_webui
+
 
 def test_probe_tcp_port_and_wait_for_port_free(monkeypatch, capsys):
     import socket
