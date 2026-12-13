@@ -15,6 +15,7 @@ from llama_handler import __version__
 from llama_handler.common import (
     ALL_TARGET_CHOICES,
     DEFAULT_CONFIG_PATH,
+    DEFAULT_HEALTH_TIMEOUT,
     DEFAULT_HF_CACHE,
     DEFAULT_HOST,
     DEFAULT_METRICS_DIR,
@@ -51,6 +52,7 @@ from llama_handler.container import (
     print_container_logs,
     set_runtime_override,
     stop_other_running_targets,
+    wait_for_port_free,
 )
 from llama_handler.engines import (
     check_engine_busy,
@@ -339,6 +341,18 @@ def _effective_mem_limit_mib(
     return MemoryReserves().effective_container_ram_mib(hw.ram_mib)
 
 
+def _health_timeout_for(target: str, args: argparse.Namespace) -> float:
+    """Resolve health-gate timeout: CLI --health-timeout > env > engine default (30s llama / 45s radiance)."""
+    cli_val = getattr(args, "health_timeout", None)
+    if cli_val is not None:
+        if cli_val <= 0:
+            die(f"invalid --health-timeout: {cli_val} (must be > 0)")
+        return float(cli_val)
+    if DEFAULT_HEALTH_TIMEOUT is not None:
+        return DEFAULT_HEALTH_TIMEOUT
+    return 45.0 if TARGETS[target]["engine"] == "radiance" else 30.0
+
+
 def _do_create(args: argparse.Namespace, target: str) -> None:
     _ensure_first_run_memory_setup(args)
     tcfg = TARGETS[target]
@@ -404,9 +418,9 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
         image_label = tcfg["image"]
 
     print(f"Creating and starting '{name}' ({image_label})...")
+    wait_for_port_free("0.0.0.0" if getattr(args, "lan", False) else args.host, args.port)  # noqa: S104
     run_cmd(cmd)
-    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
-    _wait_healthy_or_die(name, args.host, args.port, timeout=health_timeout)
+    _wait_healthy_or_die(name, args.host, args.port, timeout=_health_timeout_for(target, args))
     print(f"Container '{name}' ({target}) started on http://{args.host}:{args.port}")
 
 
@@ -464,10 +478,10 @@ def cmd_use(args: argparse.Namespace) -> None:
 
     # Container exists but is stopped: stop any other running engine (idle-gated), then start.
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
-    run_cmd([get_runtime(), "start", name])
     eff_port = (host_ports_from_info(info) or [args.port])[0]
-    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
-    _wait_healthy_or_die(name, args.host, eff_port, timeout=health_timeout)
+    wait_for_port_free(args.host, eff_port)
+    run_cmd([get_runtime(), "start", name])
+    _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
 
 
@@ -485,10 +499,10 @@ def cmd_start(args: argparse.Namespace) -> None:
 
     _prepare_target_config(target, args)
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
-    run_cmd([get_runtime(), "start", name])
     eff_port = (host_ports_from_info(info) or [args.port])[0]
-    health_timeout = 60.0 if TARGETS[target]["engine"] == "radiance" else 30.0
-    _wait_healthy_or_die(name, args.host, eff_port, timeout=health_timeout)
+    wait_for_port_free(args.host, eff_port)
+    run_cmd([get_runtime(), "start", name])
+    _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
 
 
@@ -527,8 +541,7 @@ def cmd_restart(args: argparse.Namespace) -> None:
             die(f"refusing to restart busy container '{name}' (pass --force to restart anyway)")
     run_cmd([get_runtime(), "restart", name])
     eff_port = (host_ports_from_info(info) or [args.port])[0]
-    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
-    _wait_healthy_or_die(name, args.host, eff_port, timeout=health_timeout)
+    _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Restarted '{name}' ({target}) on http://{args.host}:{eff_port}")
 
 
@@ -672,6 +685,8 @@ def cmd_update(args: argparse.Namespace) -> None:
 
     if saved_cmd and not args.reset_args:
         print(f"Recreating '{name}' with previous arguments...")
+        prev_port = (host_ports_from_info(info) if info else []) or [args.port]
+        wait_for_port_free(args.host, prev_port[0])
         run_cmd(saved_cmd)
         new_info = container_info(name)
         eff_port = (host_ports_from_info(new_info) if new_info else []) or [args.port]
@@ -681,8 +696,7 @@ def cmd_update(args: argparse.Namespace) -> None:
         _do_create(args, target)
         return
 
-    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
-    _wait_healthy_or_die(name, args.host, probe_port, timeout=health_timeout)
+    _wait_healthy_or_die(name, args.host, probe_port, timeout=_health_timeout_for(target, args))
     print(f"Updated and started '{name}' ({target})")
 
 
@@ -1166,6 +1180,12 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         action="store_true",
         help="Regenerate presets.ini / radiance.yaml even if newer than master YAML",
     )
+    p.add_argument(
+        "--health-timeout",
+        type=float,
+        default=None,
+        help="Post-start /health gate timeout in seconds (default: 30s llama, 45s radiance)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1257,6 +1277,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_restart.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
     p_restart.add_argument("--force", action="store_true", help="Restart even if requests are in flight")
+    p_restart.add_argument(
+        "--health-timeout",
+        type=float,
+        default=None,
+        help="Post-restart /health gate timeout in seconds (default: 30s llama, 45s radiance)",
+    )
     p_restart.set_defaults(func=cmd_restart)
 
     p_remove = sub.add_parser("remove", aliases=["rm"], parents=[common], help="Remove an existing container")

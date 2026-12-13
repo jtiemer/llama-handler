@@ -63,6 +63,7 @@ def test_update_replays_absolute_podman_and_warns_ignored_flags(monkeypatch, cap
     )
     monkeypatch.setattr(cli, "_maybe_load_config", lambda args, required=False: None)
     monkeypatch.setattr(cli, "stop_other_running_targets", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "wait_for_port_free", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
     monkeypatch.setattr(cli, "wait_for_server", lambda *a, **kw: True)
 
@@ -94,6 +95,7 @@ def test_update_replay_silent_when_no_rebuild_flags(monkeypatch, capsys):
     )
     monkeypatch.setattr(cli, "_maybe_load_config", lambda args, required=False: None)
     monkeypatch.setattr(cli, "stop_other_running_targets", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "wait_for_port_free", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: None)
     monkeypatch.setattr(cli, "wait_for_server", lambda *a, **kw: True)
 
@@ -234,3 +236,27 @@ def test_config_init_and_memory_cli_flags(tmp_path: Path):
     cli.cmd_config(args2)
     raw2 = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     assert raw2["hardware"]["max_llm_ram_mib"] is None
+
+
+def test_health_timeout_defaults_cli_and_env_validation(monkeypatch, capsys):
+    from llama_handler.common import parse_env_positive_float
+
+    parser = build_parser()
+    monkeypatch.setattr(cli, "DEFAULT_HEALTH_TIMEOUT", None)
+    assert cli._health_timeout_for("llama-vulkan", parser.parse_args(["use", "vulkan"])) == 30.0
+    assert cli._health_timeout_for("radiance", parser.parse_args(["use", "radiance"])) == 45.0
+    assert (
+        cli._health_timeout_for("radiance", parser.parse_args(["use", "radiance", "--health-timeout", "20"]))
+        == 20.0
+    )
+
+    monkeypatch.setattr(cli, "DEFAULT_HEALTH_TIMEOUT", 15.0)
+    assert cli._health_timeout_for("radiance", parser.parse_args(["restart", "radiance"])) == 15.0
+
+    monkeypatch.setenv("LLAMA_HANDLER_HEALTH_TIMEOUT", "12.5")
+    assert parse_env_positive_float("LLAMA_HANDLER_HEALTH_TIMEOUT", None) == 12.5
+    monkeypatch.setenv("LLAMA_HANDLER_HEALTH_TIMEOUT", "0")
+    with pytest.raises(SystemExit) as exc:
+        parse_env_positive_float("LLAMA_HANDLER_HEALTH_TIMEOUT", None)
+    assert exc.value.code == 1
+    assert "invalid LLAMA_HANDLER_HEALTH_TIMEOUT" in capsys.readouterr().err

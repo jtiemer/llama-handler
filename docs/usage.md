@@ -31,6 +31,7 @@ Arch Linux AUR package: [`packaging/aur/PKGBUILD`](../packaging/aur/PKGBUILD) (`
 | `LLAMA_HANDLER_HF_CACHE` | `~/.cache/huggingface` | HF cache directory mounted into containers |
 | `LLAMA_HANDLER_CONFIG` | `~/.config/llama-handler/models-config.yaml` | Master YAML config |
 | `LLAMA_HANDLER_METRICS_DIR` | `~/.config/llama-handler/metrics` | Parquet performance metrics directory |
+| `LLAMA_HANDLER_HEALTH_TIMEOUT` | `auto` (`30s` llama / `45s` radiance) | Health-gate timeout override in seconds |
 | `LLAMA_HANDLER_RUNTIME` | `auto` | Container runtime override (`auto`, `podman`, `docker`) |
 | `RADIANCE_IMAGE` | `docker.io/stilldeadcode/radiance:latest` | Radiance container image |
 | `RADIANCE_API_KEY` | *(unset)* | Optional Radiance auth token (keyless on loopback; required with `--lan` unless `--allow-keyless-lan`) |
@@ -97,10 +98,13 @@ One-command engine activation for `llama-rocm` (alias `rocm`), `llama-vulkan`
 
 - `create <target>`: Creates and starts the container (`--replace`, `--parallel`,
   `--lan`, `--restart`, `--models-max`, `--memory-margin`, `--max-ram-gb`,
-  `--gpu`, `--seccomp`, `--extra`, `--force`, `--force-render`).
+  `--gpu`, `--seccomp`, `--extra`, `--force`, `--force-render`, `--health-timeout`).
   On discrete GPUs, `--memory-margin` defaults to `hardware.min_vram_free_mib`
   (2048 MiB; pass `0` to disable), and container RAM is capped via `--memory`
   according to `hardware.min_ram_free_mib` / `hardware.max_llm_ram_mib`.
+  Before starting/switching, `llama-handler` checks whether the target port is
+  free and waits cleanly if lingering kernel TCP `TIME_WAIT` sockets are still
+  clearing (failing fast if another active listener owns the port).
 - `start <target>`: Starts an existing container (auto-creates unless `--no-create`),
   stopping idle sibling containers first.
 - `stop <target>` / `restart <target>`: Idle-checked (`--force` overrides).

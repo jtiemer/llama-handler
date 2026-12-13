@@ -246,3 +246,33 @@ def test_build_cmds_apply_memory_limit_and_vram_margin(tmp_path: Path, monkeypat
         runtime="podman",
     )
     assert "--memory" in rad_cmd and "24576m" in rad_cmd
+
+
+def test_probe_tcp_port_and_wait_for_port_free(monkeypatch, capsys):
+    import socket
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    try:
+        assert container.probe_tcp_port("127.0.0.1", port) == "in_use"
+    finally:
+        srv.close()
+    assert container.probe_tcp_port("127.0.0.1", port) == "free"
+
+    # Simulated TIME_WAIT clearing on 3rd probe
+    states = iter(["time_wait", "time_wait", "free"])
+    monkeypatch.setattr(container, "probe_tcp_port", lambda h, p: next(states))
+    container.wait_for_port_free("127.0.0.1", 8080, time_wait_timeout=5.0, poll_interval=0.01)
+    err = capsys.readouterr().err
+    assert "TIME_WAIT" in err
+    assert "now free" in err
+
+    # Active listener stays in_use -> fails fast after in_use_timeout
+    monkeypatch.setattr(container, "probe_tcp_port", lambda h, p: "in_use")
+    with pytest.raises(SystemExit) as exc:
+        container.wait_for_port_free("127.0.0.1", 8080, in_use_timeout=0.03, poll_interval=0.01)
+    assert exc.value.code == 1
+    assert "already in use" in capsys.readouterr().err
