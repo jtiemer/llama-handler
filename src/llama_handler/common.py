@@ -8,8 +8,28 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
+
+def die(msg: str, code: int = 1) -> NoReturn:
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def parse_env_port(name: str, default: int) -> int:
+    """Parse a TCP port from an environment variable, exiting cleanly on invalid input."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        port = int(raw.strip())
+    except ValueError:
+        die(f"invalid {name}: {raw!r} (must be an integer between 1 and 65535)")
+    if not (1 <= port <= 65535):
+        die(f"invalid {name}: {raw!r} (port out of range 1..65535)")
+    return port
+
+
 DEFAULT_HOST = os.environ.get("LLAMA_HANDLER_HOST", "127.0.0.1")
-DEFAULT_PORT = int(os.environ.get("LLAMA_HANDLER_PORT", "8080"))
+DEFAULT_PORT = parse_env_port("LLAMA_HANDLER_PORT", 8080)
 DEFAULT_HF_CACHE = os.environ.get(
     "LLAMA_HANDLER_HF_CACHE",
     str(Path.home() / ".cache" / "huggingface"),
@@ -105,11 +125,6 @@ def resolve_target(name: str) -> str:
         valid = ", ".join(sorted(TARGETS.keys()))
         die(f"unknown target '{name}' (expected one of: {valid}; aliases: rocm, vulkan)")
     return target
-
-
-def die(msg: str, code: int = 1) -> NoReturn:
-    print(f"error: {msg}", file=sys.stderr)
-    sys.exit(code)
 
 
 def run_cmd(
