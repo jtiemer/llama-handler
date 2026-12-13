@@ -113,3 +113,93 @@ def test_stop_other_running_targets_stops_idle(monkeypatch):
 
     container.stop_other_running_targets("llama-rocm", "127.0.0.1", 8080, force=False)
     assert stopped == ["podman stop radiance"]
+
+
+def test_detect_runtime_prefers_podman_falls_back_to_docker(monkeypatch):
+    container.set_runtime_override(None)
+    monkeypatch.delenv("LLAMA_HANDLER_RUNTIME", raising=False)
+
+    monkeypatch.setattr(
+        container.shutil, "which", lambda name: f"/usr/bin/{name}" if name in {"podman", "docker"} else None
+    )
+    assert container.detect_runtime() == "podman"
+
+    monkeypatch.setattr(
+        container.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None
+    )
+    assert container.detect_runtime() == "docker"
+
+    monkeypatch.setattr(container.shutil, "which", lambda name: None)
+    with pytest.raises(SystemExit) as exc:
+        container.detect_runtime()
+    assert exc.value.code == 1
+
+
+def test_container_exists_and_image_name_for_podman_vs_docker(monkeypatch):
+    seen: list[list[str]] = []
+
+    class FakeProc:
+        returncode = 0
+
+    monkeypatch.setattr(container, "run_cmd", lambda cmd, **kw: (seen.append(list(cmd)), FakeProc())[1])
+
+    monkeypatch.setattr(container, "get_runtime", lambda: "podman")
+    assert container.container_exists("llama-rocm") is True
+    assert seen[-1] == ["podman", "container", "exists", "llama-rocm"]
+
+    monkeypatch.setattr(container, "get_runtime", lambda: "docker")
+    assert container.container_exists("llama-rocm") is True
+    assert seen[-1] == ["docker", "container", "inspect", "llama-rocm"]
+
+    assert container.image_name_from_info({"ImageName": "podman-img"}, "fallback") == "podman-img"
+    assert container.image_name_from_info({"Config": {"Image": "docker-img"}}, "fallback") == "docker-img"
+    assert container.image_name_from_info({}, "fallback") == "fallback"
+
+
+def test_build_cmds_docker_omits_podman_annotation_and_uses_group_add(tmp_path: Path, monkeypatch):
+    rad_cfg = tmp_path / "radiance.yaml"
+    rad_cfg.write_text("server: {host: 127.0.0.1, port: 8080}\nmodels: {}\n")
+    monkeypatch.delenv("RADIANCE_API_KEY", raising=False)
+
+    class FakeGrp:
+        def __init__(self, gid: int) -> None:
+            self.gr_gid = gid
+
+    monkeypatch.setattr(container.grp, "getgrnam", lambda n: FakeGrp(989 if n == "render" else 986))
+
+    llama_docker = container.build_llama_create_cmd(
+        "llama-rocm",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=None,
+        extra_args=[],
+        runtime="docker",
+    )
+    assert llama_docker[0] == "docker"
+    assert "run.oci.keep_original_groups=1" not in llama_docker
+    assert "--group-add" in llama_docker and "989" in llama_docker and "986" in llama_docker
+
+    llama_podman = container.build_llama_create_cmd(
+        "llama-rocm",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=None,
+        extra_args=[],
+        runtime="podman",
+    )
+    assert llama_podman[0] == "podman"
+    assert "run.oci.keep_original_groups=1" in llama_podman
+
+    rad_docker = container.build_radiance_create_cmd(
+        port=8080,
+        hf_cache=tmp_path,
+        radiance_config=rad_cfg,
+        runtime="docker",
+    )
+    assert rad_docker[0] == "docker"
+    assert "run.oci.keep_original_groups=1" not in rad_docker
+    assert "--group-add" in rad_docker and "989" in rad_docker

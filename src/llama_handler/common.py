@@ -55,18 +55,20 @@ DEFAULT_LLAMA_VULKAN_IMAGE = os.environ.get(
     "LLAMA_HANDLER_VULKAN_IMAGE",
     "ghcr.io/ggml-org/llama.cpp:server-vulkan",
 )
+DEFAULT_RUNTIME = os.environ.get("LLAMA_HANDLER_RUNTIME", "auto")
 
 ENV_VARS: list[tuple[str, str, str]] = [
     ("LLAMA_HANDLER_HOST", DEFAULT_HOST, "inference server API host"),
     ("LLAMA_HANDLER_PORT", str(DEFAULT_PORT), "inference server API / container port"),
     ("LLAMA_HANDLER_HF_CACHE", DEFAULT_HF_CACHE, "host Hugging Face cache directory"),
     ("LLAMA_HANDLER_CONFIG", DEFAULT_CONFIG_PATH, "master models-config.yaml path"),
+    ("LLAMA_HANDLER_RUNTIME", DEFAULT_RUNTIME, "container runtime override (auto, podman, docker)"),
     ("RADIANCE_IMAGE", DEFAULT_RADIANCE_IMAGE, "Radiance container image"),
     ("RADIANCE_API_KEY", "<unset>", "optional Radiance API key (required with --lan unless overridden)"),
 ]
 
-# Canonical container targets. Every target corresponds to one podman container
-# and one engine family ("llama" or "radiance").
+# Canonical container targets. Every target corresponds to one container
+# (managed by podman or docker) and one engine family ("llama" or "radiance").
 TARGETS: dict[str, dict[str, Any]] = {
     "llama-rocm": {
         "engine": "llama",
@@ -74,10 +76,9 @@ TARGETS: dict[str, dict[str, Any]] = {
         "image": DEFAULT_LLAMA_ROCM_IMAGE,
         "container": "llama-rocm",
         "devices": ["/dev/kfd", "/dev/dri"],
+        "needs_gpu_groups": True,
         # /dev/kfd access needs host group propagation and relaxed seccomp.
         "run_opts": [
-            "--annotation",
-            "run.oci.keep_original_groups=1",
             "--security-opt",
             "seccomp=unconfined",
             "--ipc=host",
@@ -89,6 +90,7 @@ TARGETS: dict[str, dict[str, Any]] = {
         "image": DEFAULT_LLAMA_VULKAN_IMAGE,
         "container": "llama-vulkan",
         "devices": ["/dev/dri"],
+        "needs_gpu_groups": False,
         "run_opts": [],
     },
     "radiance": {
@@ -97,10 +99,9 @@ TARGETS: dict[str, dict[str, Any]] = {
         "image": DEFAULT_RADIANCE_IMAGE,
         "container": "radiance",
         "devices": ["/dev/kfd", "/dev/dri"],
+        "needs_gpu_groups": True,
         "run_opts": [
             "--init",
-            "--annotation",
-            "run.oci.keep_original_groups=1",
             "--ulimit",
             "memlock=-1",
         ],
