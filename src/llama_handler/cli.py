@@ -20,6 +20,7 @@ from llama_handler.common import (
     DEFAULT_PORT,
     DEFAULT_PRESET_REL,
     DEFAULT_RADIANCE_API_KEY_ENV,
+    DEFAULT_RUNTIME,
     ENV_VARS,
     TARGETS,
     die,
@@ -39,9 +40,12 @@ from llama_handler.container import (
     build_radiance_create_cmd,
     container_exists,
     container_info,
+    get_runtime,
     host_ports_from_info,
+    image_name_from_info,
     preflight_port_and_engine,
     print_container_logs,
+    set_runtime_override,
     stop_other_running_targets,
 )
 from llama_handler.engines import (
@@ -221,7 +225,8 @@ def cmd_hardware(args: argparse.Namespace) -> None:
 
 
 def cmd_status(args: argparse.Namespace) -> None:
-    print("Containers:")
+    rt = get_runtime()
+    print(f"Containers (runtime: {rt}):")
     for target, cfg in TARGETS.items():
         name = cfg["container"]
         info = container_info(name)
@@ -229,11 +234,10 @@ def cmd_status(args: argparse.Namespace) -> None:
             print(f"  {target:<13}  {name:<13}  not created  ({cfg['image']})")
             continue
         state = info.get("State", {}).get("Status", "unknown")
-        image = info.get("ImageName", cfg["image"])
+        image = image_name_from_info(info, cfg["image"])
         ports = host_ports_from_info(info)
         port_note = f"  ports: {', '.join(map(str, ports))}" if ports else ""
         print(f"  {target:<13}  {name:<13}  {state:<11}  ({image}){port_note}")
-
     eff_port, engine = preflight_port_and_engine(args.host, args.port)
     print(f"\nServer ({api_url(args.host, eff_port, '')}):")
     if engine is None:
@@ -270,7 +274,7 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
         if not args.replace:
             die(f"container '{name}' already exists (use --replace or `update {target}`)")
         print(f"Removing existing container '{name}'...")
-        run_cmd(["podman", "rm", "-f", name])
+        run_cmd([get_runtime(), "rm", "-f", name])
 
     # Stop any other running engine container if idle; refuse with warning if busy.
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
@@ -352,7 +356,7 @@ def cmd_use(args: argparse.Namespace) -> None:
 
     # Container exists but is stopped: stop any other running engine (idle-gated), then start.
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
-    run_cmd(["podman", "start", name])
+    run_cmd([get_runtime(), "start", name])
     eff_port = (host_ports_from_info(info) or [args.port])[0]
     print(f"Waiting for server health on http://{args.host}:{eff_port}...")
     health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
@@ -376,7 +380,7 @@ def cmd_start(args: argparse.Namespace) -> None:
 
     _prepare_target_config(target, args)
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
-    run_cmd(["podman", "start", name])
+    run_cmd([get_runtime(), "start", name])
     eff_port = (host_ports_from_info(info) or [args.port])[0]
     print(f"Waiting for server health on http://{args.host}:{eff_port}...")
     health_timeout = 60.0 if TARGETS[target]["engine"] == "radiance" else 30.0
@@ -401,7 +405,7 @@ def cmd_stop(args: argparse.Namespace) -> None:
             detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
             print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
             die(f"refusing to stop busy container '{name}' (pass --force to stop anyway)")
-    run_cmd(["podman", "stop", name])
+    run_cmd([get_runtime(), "stop", name])
     print(f"Stopped '{name}'")
 
 
@@ -420,7 +424,7 @@ def cmd_restart(args: argparse.Namespace) -> None:
             detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
             print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
             die(f"refusing to restart busy container '{name}' (pass --force to restart anyway)")
-    run_cmd(["podman", "restart", name])
+    run_cmd([get_runtime(), "restart", name])
     print(f"Restarted '{name}'")
 
 
@@ -429,7 +433,7 @@ def cmd_remove(args: argparse.Namespace) -> None:
     name = TARGETS[target]["container"]
     if not container_exists(name):
         die(f"container '{name}' does not exist")
-    run_cmd(["podman", "rm", "-f", name])
+    run_cmd([get_runtime(), "rm", "-f", name])
     print(f"Removed '{name}'")
 
 
@@ -438,7 +442,7 @@ def cmd_logs(args: argparse.Namespace) -> None:
     name = TARGETS[target]["container"]
     if not container_exists(name):
         die(f"container '{name}' does not exist")
-    cmd = ["podman", "logs"]
+    cmd = [get_runtime(), "logs"]
     if args.follow:
         cmd.append("--follow")
     cmd.extend(["--tail", str(args.tail), name])
@@ -481,11 +485,12 @@ def cmd_update(args: argparse.Namespace) -> None:
     cfg = _maybe_load_config(args, required=(tcfg["engine"] == "radiance"))
     image = get_radiance_image(cfg) if tcfg["engine"] == "radiance" else tcfg["image"]
 
+    rt = get_runtime()
     info = container_info(name)
     saved_cmd: list[str] | None = None
     if info:
         create_cmd = info.get("Config", {}).get("CreateCommand")
-        if isinstance(create_cmd, list) and create_cmd and Path(create_cmd[0]).name == "podman":
+        if isinstance(create_cmd, list) and create_cmd and Path(create_cmd[0]).name == rt:
             saved_cmd = create_cmd
 
     if saved_cmd and not args.reset_args:
@@ -501,13 +506,13 @@ def cmd_update(args: argparse.Namespace) -> None:
         _prepare_target_config(target, args, force_render=True)
 
     print(f"Pulling latest image '{image}'...")
-    run_cmd(["podman", "pull", image])
+    run_cmd([rt, "pull", image])
 
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
 
     if info:
         print(f"Removing old container '{name}'...")
-        run_cmd(["podman", "rm", "-f", name])
+        run_cmd([rt, "rm", "-f", name])
 
     if saved_cmd and not args.reset_args:
         print(f"Recreating '{name}' with previous arguments...")
@@ -841,6 +846,12 @@ def _common_parser(suppress_defaults: bool = False) -> argparse.ArgumentParser:
         default=d(None),
         help="Override hardware profile (auto, r9700, strix-halo, generic)",
     )
+    p.add_argument(
+        "--runtime",
+        choices=["auto", "podman", "docker"],
+        default=d(DEFAULT_RUNTIME),
+        help=f"Container runtime (default: {DEFAULT_RUNTIME}; podman preferred, docker fallback)",
+    )
     return p
 
 
@@ -874,7 +885,7 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         const="unless-stopped",
         default=None,
         choices=["always", "on-failure", "no", "unless-stopped"],
-        help=f"podman restart policy (bare --restart implies unless-stopped){suffix}",
+        help=f"Container restart policy (bare --restart implies unless-stopped){suffix}",
     )
     p.add_argument("--gpu", default=None, help="Radiance ROCR_VISIBLE_DEVICES card index (e.g. 0)")
     p.add_argument(
@@ -1121,6 +1132,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
+    set_runtime_override(getattr(args, "runtime", None))
     try:
         args.func(args)
     except BrokenPipeError:

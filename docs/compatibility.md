@@ -6,9 +6,9 @@ Platform, runtime, and AMD GPU hardware matrix for `llama-handler`.
 
 | Platform | Runtime | Engines | Status |
 |---|---|---|---|
-| Linux (bare metal, Arch reference) | podman (rootless or rootful) | `llama-rocm`, `llama-vulkan`, `radiance` | **Supported** — first-class |
-| Linux (bare metal) | docker | — | Planned ([issue #13](https://github.com/jtiemer/llama-handler/issues/13)) |
-| Linux under WSL2 | podman (inside WSL) | `llama-vulkan` | Experimental (`/dev/dri` via Dozen); ROCm/Radiance untested |
+| Linux (bare metal, Arch reference) | podman (rootless or rootful) | `llama-rocm`, `llama-vulkan`, `radiance` | **Supported** — preferred default |
+| Linux (bare metal) | docker | `llama-rocm`, `llama-vulkan`, `radiance` | **Supported** — auto-detected fallback (`--runtime docker` / `LLAMA_HANDLER_RUNTIME=docker`); uses `--group-add` instead of podman's `--annotation` and rebuilds on `update` (Docker lacks `CreateCommand`) |
+| Linux under WSL2 | podman / docker (inside WSL) | `llama-vulkan` | Experimental (`/dev/dri` via Dozen); ROCm/Radiance untested |
 | macOS | podman machine / Docker Desktop | — | Not supported (no GPU passthrough into Linux VM) |
 
 ## AMD GPU Hardware Profiles

@@ -1,10 +1,12 @@
-"""Podman container lifecycle, command builders, port auto-detection, and safe engine switching."""
+"""Container runtime autodetection (podman/docker), lifecycle, command builders, and safe engine switching."""
 
 from __future__ import annotations
 
+import grp
 import json
 import os
 import shlex
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,25 +31,82 @@ from llama_handler.engines import (
 )
 from llama_handler.hardware import HardwareProfile
 
+_RUNTIME_OVERRIDE: str | None = None
+
+
+def set_runtime_override(preferred: str | None) -> None:
+    """Set an explicit CLI runtime override (`podman`, `docker`, or `auto`/None)."""
+    global _RUNTIME_OVERRIDE
+    _RUNTIME_OVERRIDE = None if (not preferred or preferred == "auto") else preferred
+
+
+def detect_runtime(preferred: str | None = None) -> str:
+    """Detect container runtime: podman preferred, docker fallback.
+
+    Honors an explicit `preferred` argument (`podman` or `docker`) or
+    `LLAMA_HANDLER_RUNTIME` env var when set to a concrete runtime name.
+    """
+    choice = preferred or _RUNTIME_OVERRIDE or os.environ.get("LLAMA_HANDLER_RUNTIME", "auto")
+    if choice in {"podman", "docker"}:
+        if shutil.which(choice):
+            return choice
+        die(f"requested container runtime '{choice}' not found on PATH")
+    if choice != "auto":
+        die(f"invalid container runtime '{choice}' (expected: auto, podman, docker)")
+
+    for candidate in ("podman", "docker"):
+        if shutil.which(candidate):
+            return candidate
+    die("no supported container runtime found on PATH (install podman or docker)")
+
+
+def get_runtime() -> str:
+    return detect_runtime()
+
+
+def _gpu_group_opts(runtime: str) -> list[str]:
+    """Runtime-specific GPU device group flags for `/dev/kfd` + `/dev/dri` access."""
+    if runtime == "podman":
+        return ["--annotation", "run.oci.keep_original_groups=1"]
+    opts: list[str] = []
+    for gname in ("render", "video"):
+        try:
+            gid = grp.getgrnam(gname).gr_gid
+            opts.extend(["--group-add", str(gid)])
+        except KeyError:
+            continue
+    return opts
+
+
+def image_name_from_info(info: dict[str, Any], fallback: str) -> str:
+    """Extract container image name across podman (`ImageName`) and docker (`Config.Image`)."""
+    img = info.get("ImageName") or (info.get("Config") or {}).get("Image")
+    return str(img) if img else fallback
+
 
 def container_exists(name: str) -> bool:
-    res = run_cmd(["podman", "container", "exists", name], capture=True, check=False)
+    rt = get_runtime()
+    if rt == "podman":
+        res = run_cmd([rt, "container", "exists", name], capture=True, check=False)
+    else:
+        res = run_cmd([rt, "container", "inspect", name], capture=True, check=False)
     return res.returncode == 0
 
 
 def container_info(name: str) -> dict[str, Any] | None:
     if not container_exists(name):
         return None
-    res = run_cmd(["podman", "inspect", name], capture=True, check=True)
+    rt = get_runtime()
+    res = run_cmd([rt, "inspect", name], capture=True, check=True)
     data = json.loads(res.stdout)
     return data[0] if data else None
 
 
 def host_ports_from_info(info: dict[str, Any]) -> list[int]:
-    """Host-side published ports from a `podman inspect` document.
+    """Host-side published ports from a `podman`/`docker inspect` document.
 
     Also inspects `--network host` containers (e.g. Radiance) by reading
-    `server.port` / `--port` or recorded labels if no NAT bindings exist.
+    recorded `llama-handler.port` labels when no NAT bindings exist.
     """
     ports = info.get("NetworkSettings", {}).get("Ports") or {}
     result: list[int] = []
@@ -73,7 +132,8 @@ def host_ports_from_info(info: dict[str, Any]) -> list[int]:
 
 
 def print_container_logs(name: str, tail: int = 30) -> None:
-    res = run_cmd(["podman", "logs", "--tail", str(tail), name], capture=True, check=False)
+    rt = get_runtime()
+    res = run_cmd([rt, "logs", "--tail", str(tail), name], capture=True, check=False)
     out = ((res.stdout or "") + (res.stderr or "")).strip()
     if out:
         print(f"--- last {tail} log lines of '{name}' ---", file=sys.stderr)
@@ -134,6 +194,7 @@ def stop_other_running_targets(
     if not others:
         return
 
+    rt = get_runtime()
     for other_target, info in others:
         cfg = TARGETS[other_target]
         cname = cfg["container"]
@@ -161,7 +222,7 @@ def stop_other_running_targets(
             )
         else:
             print(f"Stopping idle container '{cname}' ({other_target}) before starting '{desired_target}'...")
-        run_cmd(["podman", "stop", cname])
+        run_cmd([rt, "stop", cname])
 
 
 def build_llama_create_cmd(
@@ -176,12 +237,14 @@ def build_llama_create_cmd(
     lan: bool = False,
     restart: str | None = None,
     hardware: HardwareProfile | None = None,
+    runtime: str | None = None,
 ) -> list[str]:
-    """Build `podman run -d ...` argv for `llama-rocm` or `llama-vulkan`."""
+    """Build `<runtime> run -d ...` argv for `llama-rocm` or `llama-vulkan`."""
+    rt = runtime or get_runtime()
     cfg = TARGETS[target]
     cache_path = str(hf_cache.expanduser().resolve())
     cmd: list[str] = [
-        "podman",
+        rt,
         "run",
         "-d",
         "--name",
@@ -193,6 +256,8 @@ def build_llama_create_cmd(
     ]
     for dev in cfg["devices"]:
         cmd.extend(["--device", dev])
+    if cfg.get("needs_gpu_groups"):
+        cmd.extend(_gpu_group_opts(rt))
     cmd.extend(cfg["run_opts"])
 
     # Hardware-specific env vars (e.g., Strix Halo unified-memory ROCm tuning).
@@ -221,7 +286,7 @@ def build_llama_create_cmd(
             "Warning: --lan binds the API to 0.0.0.0; llama-server has no API authentication.",
             file=sys.stderr,
         )
-    if restart:
+    if restart and rt == "podman":
         print(
             "Note: --restart requires the podman-restart service to be enabled "
             "(rootless: `systemctl --user enable --now podman-restart.service`).",
@@ -248,13 +313,15 @@ def build_radiance_create_cmd(
     seccomp: str | None = None,
     extra_args: list[str] | None = None,
     allow_keyless_lan: bool = False,
+    runtime: str | None = None,
 ) -> list[str]:
-    """Build `podman run -d ...` argv for the `radiance` fleet container.
+    """Build `<runtime> run -d ...` argv for the `radiance` fleet container.
 
     Uses `--network host` so Radiance's loopback operator check works seamlessly
-    without rootlessport NAT masking the peer address, while binding `127.0.0.1`
-    by default (or `0.0.0.0` with `--lan`).
+    without NAT masking the peer address, while binding `127.0.0.1` by default
+    (or `0.0.0.0` with `--lan`).
     """
+    rt = runtime or get_runtime()
     tcfg = TARGETS["radiance"]
     image = get_radiance_image(cfg)
     seccomp_setting = seccomp or get_radiance_seccomp(cfg)
@@ -277,7 +344,7 @@ def build_radiance_create_cmd(
     data_dir = str(bundled_data_path("gemma3.jinja").parent.resolve())
 
     cmd: list[str] = [
-        "podman",
+        rt,
         "run",
         "-d",
         "--name",
@@ -293,16 +360,19 @@ def build_radiance_create_cmd(
     ]
     for dev in tcfg["devices"]:
         cmd.extend(["--device", dev])
+    if tcfg.get("needs_gpu_groups"):
+        cmd.extend(_gpu_group_opts(rt))
     cmd.extend(tcfg["run_opts"])
     cmd.extend(["--security-opt", seccomp_opt])
 
     if restart:
         cmd.extend(["--restart", restart])
-        print(
-            "Note: --restart requires the podman-restart service to be enabled "
-            "(rootless: `systemctl --user enable --now podman-restart.service`).",
-            file=sys.stderr,
-        )
+        if rt == "podman":
+            print(
+                "Note: --restart requires the podman-restart service to be enabled "
+                "(rootless: `systemctl --user enable --now podman-restart.service`).",
+                file=sys.stderr,
+            )
 
     if api_key:
         # Pass via -e NAME (reads from current process env so key stays out of CreateCommand argv!)
