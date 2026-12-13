@@ -190,7 +190,7 @@ def filter_incremental_records(
     seen_keys: set[tuple[str, str]],
     full: bool = False,
 ) -> list[MetricRecord]:
-    """Filter parsed records up to `collected_at_utc`, picking up after existing watermarks unless `full=True`."""
+    """Filter parsed records up to `collected_at_utc`, picking up after watermarks unless `full=True`."""
     kept: list[MetricRecord] = []
     for rec in records:
         ts = rec.stopped_at_utc

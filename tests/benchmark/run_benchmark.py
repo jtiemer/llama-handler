@@ -680,7 +680,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--output-dir",
         default=None,
-        help="base directory where benchmark/TIMESTAMP-{text,coding} folders are dropped (default: $BENCH_OUTPUT_DIR or cwd)",
+        help=(
+            "base directory where benchmark/TIMESTAMP-{text,coding} folders are dropped "
+            "(default: $BENCH_OUTPUT_DIR or cwd)"
+        ),
     )
     p.add_argument(
         "--metrics-dir",
@@ -779,7 +782,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         engine = pi_runner.detect_engine(opts.base_url)
         print(
-            f"engine: {engine.engine} @ {engine.base_url} | model={engine.model_id} ctx={engine.context_window} target={engine.target}"
+            f"engine: {engine.engine} @ {engine.base_url} | model={engine.model_id} "
+            f"ctx={engine.context_window} target={engine.target}"
         )
     except SystemExit as exc:
         if not opts.stub_pi:

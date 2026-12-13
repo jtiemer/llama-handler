@@ -51,7 +51,8 @@ def cmd_metrics(args: argparse.Namespace) -> None:
 
     mode_label = "full dump" if result.full else "incremental"
     print(
-        f"Wrote {result.total_rows} rows ({result.request_rows} requests, {result.error_rows} errors) [{mode_label}]:"
+        f"Wrote {result.total_rows} rows ({result.request_rows} requests, "
+        f"{result.error_rows} errors) [{mode_label}]:"
     )
     print(f"  Parquet: {result.output_path}")
     for t, count in result.per_target_counts.items():

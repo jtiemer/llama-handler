@@ -1,4 +1,4 @@
-"""Tests for llama_handler.metrics: log parsing, model identity, config snapshots, overlaps, and Parquet I/O."""
+"""Tests for metrics log parsers, model identity, redaction, overlaps, and Parquet export."""
 
 from __future__ import annotations
 
@@ -38,14 +38,29 @@ from llama_handler.metrics import (
 # ---------------------------------------------------------------------------
 
 LLAMA_SAMPLE_LOGS = [
-    "2026-12-13T16:00:00.000000000+01:00 0.00.393.243 I srv  server_run_r: starting server in router mode. models will be automatically loaded on-demand",
-    "2026-12-13T16:00:01.000000000+01:00 0.01.000.000 I srv          load: spawning server instance with name=unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M on port 57089",
-    "2026-12-13T16:00:01.000100000+01:00 0.01.000.100 I srv          load: spawning server instance with args:",
+    (
+        "2026-12-13T16:00:00.000000000+01:00 0.00.393.243 I srv  server_run_r: starting server in "
+        "router mode. models will be automatically loaded on-demand"
+    ),
+    (
+        "2026-12-13T16:00:01.000000000+01:00 0.01.000.000 I srv          load: spawning server "
+        "instance with name=unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M on port 57089"
+    ),
+    (
+        "2026-12-13T16:00:01.000100000+01:00 0.01.000.100 I srv          load: spawning server "
+        "instance with args:"
+    ),
     "2026-12-13T16:00:01.000200000+01:00 0.01.000.200 I srv          load:   /app/llama-server",
     "2026-12-13T16:00:01.000300000+01:00 0.01.000.300 I srv          load:   --alias",
-    "2026-12-13T16:00:01.000400000+01:00 0.01.000.400 I srv          load:   unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+    (
+        "2026-12-13T16:00:01.000400000+01:00 0.01.000.400 I srv          load:   "
+        "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+    ),
     "2026-12-13T16:00:01.000500000+01:00 0.01.000.500 I srv          load:   --hf-repo",
-    "2026-12-13T16:00:01.000600000+01:00 0.01.000.600 I srv          load:   unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+    (
+        "2026-12-13T16:00:01.000600000+01:00 0.01.000.600 I srv          load:   "
+        "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+    ),
     "2026-12-13T16:00:01.000700000+01:00 0.01.000.700 I srv          load:   --spec-type",
     "2026-12-13T16:00:01.000800000+01:00 0.01.000.800 I srv          load:   draft-mtp",
     "2026-12-13T16:00:01.000900000+01:00 0.01.000.900 I srv          load:   --spec-draft-n-max",
@@ -60,56 +75,180 @@ LLAMA_SAMPLE_LOGS = [
     "2026-12-13T16:00:01.001800000+01:00 0.01.001.800 I srv          load:   q8_0",
     "2026-12-13T16:00:01.001900000+01:00 0.01.001.900 I srv          load:   --parallel",
     "2026-12-13T16:00:01.002000000+01:00 0.01.002.000 I srv          load:   4",
-    "2026-12-13T16:00:06.500000000+01:00 [57089] 0.05.500.000 I common_speculative_init_result: creating MTP draft context against the target model '/root/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'",
-    "2026-12-13T16:00:06.800000000+01:00 [57089] 0.05.800.000 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 65536, kv_unified = 'false'",
+    (
+        "2026-12-13T16:00:06.500000000+01:00 [57089] 0.05.500.000 I common_speculative_init_result: "
+        "creating MTP draft context against the target model "
+        "'/root/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/"
+        "85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M/"
+        "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'"
+    ),
+    (
+        "2026-12-13T16:00:06.800000000+01:00 [57089] 0.05.800.000 I srv    load_model: initializing, "
+        "n_slots = 4, n_ctx_slot = 65536, kv_unified = 'false'"
+    ),
     "2026-12-13T16:00:07.000000000+01:00 [57089] 0.06.000.000 I srv  server_run_i: model loaded",
     # Solo cold-start request with 3s rolling ticks + draft acceptance
-    "2026-12-13T16:00:10.000000000+01:00 [57089] 0.09.000.000 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.988 (> 0.100 thold), f_keep = 1.000",
-    "2026-12-13T16:00:10.001000000+01:00 [57089] 0.09.001.000 I slot launch_slot_: id  0 | task 100 | processing task, is_child = 0",
-    "2026-12-13T16:00:13.001000000+01:00 [57089] 0.12.001.000 I slot print_timing: id  0 | task 100 | n_gen =    307, tg = 101.31 t/s, tg_3s = 101.64 t/s",
-    "2026-12-13T16:00:16.001000000+01:00 [57089] 0.15.001.000 I slot print_timing: id  0 | task 100 | n_gen =    614, tg =  96.20 t/s, tg_3s =  93.60 t/s",
-    "2026-12-13T16:00:17.001000000+01:00 [57089] 0.16.001.000 I slot print_timing: id  0 | task 100 | prompt eval time =     327.18 ms /   387 tokens (    0.85 ms per token,  1182.84 tokens per second)",
-    "2026-12-13T16:00:17.001100000+01:00 [57089] 0.16.001.100 I slot print_timing: id  0 | task 100 |        eval time =    6500.00 ms /   650 tokens (   10.00 ms per token,   100.00 tokens per second)",
-    "2026-12-13T16:00:17.001200000+01:00 [57089] 0.16.001.200 I slot print_timing: id  0 | task 100 |       total time =    6827.18 ms /  1037 tokens",
-    "2026-12-13T16:00:17.001300000+01:00 [57089] 0.16.001.300 I slot print_timing: id  0 | task 100 |    graphs reused =      23652",
-    "2026-12-13T16:00:17.001400000+01:00 [57089] 0.16.001.400 I slot print_timing: id  0 | task 100 |   graph reallocs =          1    /     2        (same size) / (changed size)",
-    "2026-12-13T16:00:17.001500000+01:00 [57089] 0.16.001.500 I slot print_timing: id  0 | task 100 | draft acceptance = 0.67483 (  193 accepted /   286 generated), mean len =  2.35",
-    "2026-12-13T16:00:17.002000000+01:00 [57089] 0.16.002.000 I slot      release: id  0 | task 100 | stop processing: n_tokens = 32768, truncated = 0",
+    (
+        "2026-12-13T16:00:10.000000000+01:00 [57089] 0.09.000.000 I slot       select: id  0 | task "
+        "-1 | selected slot by LCP similarity, f_sim_best = 0.988 (> 0.100 thold), f_keep = 1.000"
+    ),
+    (
+        "2026-12-13T16:00:10.001000000+01:00 [57089] 0.09.001.000 I slot launch_slot_: id  0 | task "
+        "100 | processing task, is_child = 0"
+    ),
+    (
+        "2026-12-13T16:00:13.001000000+01:00 [57089] 0.12.001.000 I slot print_timing: id  0 | task "
+        "100 | n_gen =    307, tg = 101.31 t/s, tg_3s = 101.64 t/s"
+    ),
+    (
+        "2026-12-13T16:00:16.001000000+01:00 [57089] 0.15.001.000 I slot print_timing: id  0 | task "
+        "100 | n_gen =    614, tg =  96.20 t/s, tg_3s =  93.60 t/s"
+    ),
+    (
+        "2026-12-13T16:00:17.001000000+01:00 [57089] 0.16.001.000 I slot print_timing: id  0 | task "
+        "100 | prompt eval time =     327.18 ms /   387 tokens (    0.85 ms per token,  1182.84 "
+        "tokens per second)"
+    ),
+    (
+        "2026-12-13T16:00:17.001100000+01:00 [57089] 0.16.001.100 I slot print_timing: id  0 | task "
+        "100 |        eval time =    6500.00 ms /   650 tokens (   10.00 ms per token,   100.00 "
+        "tokens per second)"
+    ),
+    (
+        "2026-12-13T16:00:17.001200000+01:00 [57089] 0.16.001.200 I slot print_timing: id  0 | task "
+        "100 |       total time =    6827.18 ms /  1037 tokens"
+    ),
+    (
+        "2026-12-13T16:00:17.001300000+01:00 [57089] 0.16.001.300 I slot print_timing: id  0 | task "
+        "100 |    graphs reused =      23652"
+    ),
+    (
+        "2026-12-13T16:00:17.001400000+01:00 [57089] 0.16.001.400 I slot print_timing: id  0 | task "
+        "100 |   graph reallocs =          1    /     2        (same size) / (changed size)"
+    ),
+    (
+        "2026-12-13T16:00:17.001500000+01:00 [57089] 0.16.001.500 I slot print_timing: id  0 | task "
+        "100 | draft acceptance = 0.67483 (  193 accepted /   286 generated), mean len =  2.35"
+    ),
+    (
+        "2026-12-13T16:00:17.002000000+01:00 [57089] 0.16.002.000 I slot      release: id  0 | task "
+        "100 | stop processing: n_tokens = 32768, truncated = 0"
+    ),
     # Two overlapping parallel requests (slot 0 + slot 1)
-    "2026-12-13T16:01:00.000000000+01:00 [57089] 0.59.000.000 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1",
-    "2026-12-13T16:01:00.001000000+01:00 [57089] 0.59.001.000 I slot launch_slot_: id  0 | task 200 | processing task, is_child = 0",
-    "2026-12-13T16:01:00.100000000+01:00 [57089] 0.59.100.000 I slot       select: id  1 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1",
-    "2026-12-13T16:01:00.101000000+01:00 [57089] 0.59.101.000 I slot launch_slot_: id  1 | task 201 | processing task, is_child = 0",
-    "2026-12-13T16:01:01.000000000+01:00 [57089] 1.00.000.000 I slot print_timing: id  0 | task 200 | prompt eval time =     100.00 ms /    20 tokens (    5.00 ms per token,   200.00 tokens per second)",
-    "2026-12-13T16:01:01.000100000+01:00 [57089] 1.00.000.100 I slot print_timing: id  0 | task 200 |        eval time =     800.00 ms /    80 tokens (   10.00 ms per token,   100.00 tokens per second)",
-    "2026-12-13T16:01:01.000200000+01:00 [57089] 1.00.000.200 I slot print_timing: id  0 | task 200 |       total time =     900.00 ms /   100 tokens",
-    "2026-12-13T16:01:01.001000000+01:00 [57089] 1.00.001.000 I slot      release: id  0 | task 200 | stop processing: n_tokens = 100, truncated = 0",
-    "2026-12-13T16:01:01.200000000+01:00 [57089] 1.00.200.000 I slot print_timing: id  1 | task 201 | prompt eval time =     120.00 ms /    24 tokens (    5.00 ms per token,   200.00 tokens per second)",
-    "2026-12-13T16:01:01.200100000+01:00 [57089] 1.00.200.100 I slot print_timing: id  1 | task 201 |        eval time =     900.00 ms /    90 tokens (   10.00 ms per token,   100.00 tokens per second)",
-    "2026-12-13T16:01:01.200200000+01:00 [57089] 1.00.200.200 I slot print_timing: id  1 | task 201 |       total time =    1020.00 ms /   114 tokens",
-    "2026-12-13T16:01:01.201000000+01:00 [57089] 1.00.201.000 I slot      release: id  1 | task 201 | stop processing: n_tokens = 114, truncated = 1",
+    (
+        "2026-12-13T16:01:00.000000000+01:00 [57089] 0.59.000.000 I slot       select: id  0 | task "
+        "-1 | selected slot by LRU, n_tokens = 0, t_last = -1"
+    ),
+    (
+        "2026-12-13T16:01:00.001000000+01:00 [57089] 0.59.001.000 I slot launch_slot_: id  0 | task "
+        "200 | processing task, is_child = 0"
+    ),
+    (
+        "2026-12-13T16:01:00.100000000+01:00 [57089] 0.59.100.000 I slot       select: id  1 | task "
+        "-1 | selected slot by LRU, n_tokens = 0, t_last = -1"
+    ),
+    (
+        "2026-12-13T16:01:00.101000000+01:00 [57089] 0.59.101.000 I slot launch_slot_: id  1 | task "
+        "201 | processing task, is_child = 0"
+    ),
+    (
+        "2026-12-13T16:01:01.000000000+01:00 [57089] 1.00.000.000 I slot print_timing: id  0 | task "
+        "200 | prompt eval time =     100.00 ms /    20 tokens (    5.00 ms per token,   200.00 "
+        "tokens per second)"
+    ),
+    (
+        "2026-12-13T16:01:01.000100000+01:00 [57089] 1.00.000.100 I slot print_timing: id  0 | task "
+        "200 |        eval time =     800.00 ms /    80 tokens (   10.00 ms per token,   100.00 "
+        "tokens per second)"
+    ),
+    (
+        "2026-12-13T16:01:01.000200000+01:00 [57089] 1.00.000.200 I slot print_timing: id  0 | task "
+        "200 |       total time =     900.00 ms /   100 tokens"
+    ),
+    (
+        "2026-12-13T16:01:01.001000000+01:00 [57089] 1.00.001.000 I slot      release: id  0 | task "
+        "200 | stop processing: n_tokens = 100, truncated = 0"
+    ),
+    (
+        "2026-12-13T16:01:01.200000000+01:00 [57089] 1.00.200.000 I slot print_timing: id  1 | task "
+        "201 | prompt eval time =     120.00 ms /    24 tokens (    5.00 ms per token,   200.00 "
+        "tokens per second)"
+    ),
+    (
+        "2026-12-13T16:01:01.200100000+01:00 [57089] 1.00.200.100 I slot print_timing: id  1 | task "
+        "201 |        eval time =     900.00 ms /    90 tokens (   10.00 ms per token,   100.00 "
+        "tokens per second)"
+    ),
+    (
+        "2026-12-13T16:01:01.200200000+01:00 [57089] 1.00.200.200 I slot print_timing: id  1 | task "
+        "201 |       total time =    1020.00 ms /   114 tokens"
+    ),
+    (
+        "2026-12-13T16:01:01.201000000+01:00 [57089] 1.00.201.000 I slot      release: id  1 | task "
+        "201 | stop processing: n_tokens = 114, truncated = 1"
+    ),
     # Aborted request (launched then released without print_timing)
-    "2026-12-13T16:02:00.000000000+01:00 [57089] 1.59.000.000 I slot launch_slot_: id  0 | task 202 | processing task, is_child = 0",
-    "2026-12-13T16:02:00.500000000+01:00 [57089] 1.59.500.000 I slot      release: id  0 | task 202 | stop processing: n_tokens = 10, truncated = 0",
+    (
+        "2026-12-13T16:02:00.000000000+01:00 [57089] 1.59.000.000 I slot launch_slot_: id  0 | task "
+        "202 | processing task, is_child = 0"
+    ),
+    (
+        "2026-12-13T16:02:00.500000000+01:00 [57089] 1.59.500.000 I slot      release: id  0 | task "
+        "202 | stop processing: n_tokens = 10, truncated = 0"
+    ),
     # HTTP 400 exception + torn interleaved E line
-    '2026-12-13T16:03:00.000000000+01:00 [57089] 2.59.000.000 W srv    operator(): got exception: {"error":{"code":400,"message":"bad reasoning_effort","type":"invalid_request_error"}}',
-    "202026-12-13T16:03:05.310069000+01:00 3.04.310.069 E srv    operator(): http client error: Failed to read connection",
+    (
+        "2026-12-13T16:03:00.000000000+01:00 [57089] 2.59.000.000 W srv    operator(): got "
+        'exception: {"error":{"code":400,"message":"bad '
+        'reasoning_effort","type":"invalid_request_error"}}'
+    ),
+    (
+        "202026-12-13T16:03:05.310069000+01:00 3.04.310.069 E srv    operator(): http client error: "
+        "Failed to read connection"
+    ),
 ]
 
 RADIANCE_SAMPLE_LOGS = [
     "2026-12-13T18:15:31.500000000+01:00 I model qwen4-35b-a3b-iq4r: loading on card(s) 0",
-    "2026-12-13T18:15:32.000000000+01:00 I speculation: 'mtp' drafts 2 token(s) a step in 2 serial pass(es); prompt lookup fills in for any sequence it declines",
-    "2026-12-13T18:15:55.180052000+01:00 I   kv cache                           8.64 GiB a card: 726488 tokens, 3.6 sessions at 200000",
+    (
+        "2026-12-13T18:15:32.000000000+01:00 I speculation: 'mtp' drafts 2 token(s) a step in 2 "
+        "serial pass(es); prompt lookup fills in for any sequence it declines"
+    ),
+    (
+        "2026-12-13T18:15:55.180052000+01:00 I   kv cache                           8.64 GiB a card: "
+        "726488 tokens, 3.6 sessions at 200000"
+    ),
     "2026-12-13T18:15:55.180100000+01:00 I   max-in-flight                      4",
-    "2026-12-13T18:15:55.195321000+01:00 I model qwen4-35b-a3b-iq4r: loaded on card(s) 0 in 23.7 s, holding 28.10 GiB a card (paging owner 1)",
+    (
+        "2026-12-13T18:15:55.195321000+01:00 I model qwen4-35b-a3b-iq4r: loaded on card(s) 0 in 23.7 "
+        "s, holding 28.10 GiB a card (paging owner 1)"
+    ),
     # Solo cold-start request
-    "2026-12-13T18:16:14.829522000+01:00 I req chatcmpl-aaa chat from 127.0.0.1:45954 model=qwen4-35b-a3b-iq4r msgs=1 tools=0 prompt=35 tok n=1 max_tokens=64",
-    "2026-12-13T18:16:15.464066000+01:00 I req chatcmpl-aaa done from 127.0.0.1:45954 finish=length prompt=35 (cache 0) gen=64 reason=61 ttft=0.33s 210.2 tok/s 0.63s",
+    (
+        "2026-12-13T18:16:14.829522000+01:00 I req chatcmpl-aaa chat from 127.0.0.1:45954 "
+        "model=qwen4-35b-a3b-iq4r msgs=1 tools=0 prompt=35 tok n=1 max_tokens=64"
+    ),
+    (
+        "2026-12-13T18:16:15.464066000+01:00 I req chatcmpl-aaa done from 127.0.0.1:45954 "
+        "finish=length prompt=35 (cache 0) gen=64 reason=61 ttft=0.33s 210.2 tok/s 0.63s"
+    ),
     # Two parallel requests
-    "2026-12-13T18:16:15.467414000+01:00 I req chatcmpl-bbb chat from 127.0.0.1:45966 model=qwen4-35b-a3b-iq4r msgs=2 tools=3 prompt=100 tok n=1 max_tokens=80",
-    "2026-12-13T18:16:15.467480000+01:00 I req chatcmpl-ccc chat from 127.0.0.1:45972 model=qwen4-35b-a3b-iq4r msgs=1 tools=0 prompt=50 tok n=1 max_tokens=80",
-    "2026-12-13T18:16:15.971846000+01:00 I req chatcmpl-bbb done from 127.0.0.1:45966 finish=stop prompt=100 (cache 75) gen=80 reason=40 ttft=0.04s 169.0 tok/s 0.50s",
-    "2026-12-13T18:16:15.992752000+01:00 I req chatcmpl-ccc done from 127.0.0.1:45972 finish=length prompt=50 (cache 0) gen=80 reason=80 ttft=0.04s 161.8 tok/s 0.53s",
+    (
+        "2026-12-13T18:16:15.467414000+01:00 I req chatcmpl-bbb chat from 127.0.0.1:45966 "
+        "model=qwen4-35b-a3b-iq4r msgs=2 tools=3 prompt=100 tok n=1 max_tokens=80"
+    ),
+    (
+        "2026-12-13T18:16:15.467480000+01:00 I req chatcmpl-ccc chat from 127.0.0.1:45972 "
+        "model=qwen4-35b-a3b-iq4r msgs=1 tools=0 prompt=50 tok n=1 max_tokens=80"
+    ),
+    (
+        "2026-12-13T18:16:15.971846000+01:00 I req chatcmpl-bbb done from 127.0.0.1:45966 "
+        "finish=stop prompt=100 (cache 75) gen=80 reason=40 ttft=0.04s 169.0 tok/s 0.50s"
+    ),
+    (
+        "2026-12-13T18:16:15.992752000+01:00 I req chatcmpl-ccc done from 127.0.0.1:45972 "
+        "finish=length prompt=50 (cache 0) gen=80 reason=80 ttft=0.04s 161.8 tok/s 0.53s"
+    ),
     # Error line
     "2026-12-13T18:17:00.000000000+01:00 E server: cannot bind 127.0.0.1:8080",
 ]
@@ -336,7 +475,10 @@ def test_parse_radiance_logs_requests_parallel_and_errors() -> None:
         "defaults": {"kv-cache-dtype": "i8"},
         "models": {
             "qwen4-35b-a3b-iq4r": {
-                "model": "/models/models--davetha--Qwen4-35B-A3B-Radiance-IQ4R-V4/snapshots/f661a889666224e7e02f352e8ccfa09fbb337a5a/qwen4-35b-a3b-iq4r-v4.rad",
+                "model": (
+                    "/models/models--davetha--Qwen4-35B-A3B-Radiance-IQ4R-V4/snapshots/"
+                    "f661a889666224e7e02f352e8ccfa09fbb337a5a/qwen4-35b-a3b-iq4r-v4.rad"
+                ),
                 "max-model-len": 200000,
                 "max-num-seqs": 4,
                 "num-speculative-tokens": 2,
@@ -579,8 +721,16 @@ def test_collect_metrics_consolidated_incremental_and_full_dump(tmp_path: Path) 
         # 4. Append 1 new request to radiance, verify incremental picks up ONLY that new request
         logs_by_container["radiance"].extend(
             [
-                "2026-12-13T19:07:00.000000000+01:00 I req chatcmpl-ddd chat from 127.0.0.1:46000 model=qwen4-35b-a3b-iq4r msgs=1 tools=0 prompt=40 tok n=1 max_tokens=32",
-                "2026-12-13T19:07:00.250000000+01:00 I req chatcmpl-ddd done from 127.0.0.1:46000 finish=stop prompt=40 (cache 10) gen=32 reason=12 ttft=0.05s 160.0 tok/s 0.25s",
+                (
+                    "2026-12-13T19:07:00.000000000+01:00 I req chatcmpl-ddd chat from "
+                    "127.0.0.1:46000 model=qwen4-35b-a3b-iq4r msgs=1 tools=0 prompt=40 tok n=1 "
+                    "max_tokens=32"
+                ),
+                (
+                    "2026-12-13T19:07:00.250000000+01:00 I req chatcmpl-ddd done from "
+                    "127.0.0.1:46000 finish=stop prompt=40 (cache 10) gen=32 reason=12 ttft=0.05s "
+                    "160.0 tok/s 0.25s"
+                ),
             ]
         )
         t_run3 = datetime(2026, 12, 13, 18, 10, 0, tzinfo=timezone.utc)
@@ -662,8 +812,14 @@ def test_radiance_completions_spec_off_and_corrupt_parquet_resilience(tmp_path: 
     logs = [
         "2026-12-13T18:00:00.000000000+01:00 I model plain-m: loading on card(s) 0",
         "2026-12-13T18:00:01.000000000+01:00 I speculation: off -- this container carries no draft head",
-        "2026-12-13T18:00:02.000000000+01:00 I req cmpl-1 completions from 127.0.0.1:50000 model=plain-m prompts=1 prompt=12 tok n=1 max_tokens=16",
-        "2026-12-13T18:00:02.500000000+01:00 I req cmpl-1 done from 127.0.0.1:50000 finish=stop prompt=12 (cache 0) gen=0 ttft=- 0.50s",
+        (
+            "2026-12-13T18:00:02.000000000+01:00 I req cmpl-1 completions from 127.0.0.1:50000 "
+            "model=plain-m prompts=1 prompt=12 tok n=1 max_tokens=16"
+        ),
+        (
+            "2026-12-13T18:00:02.500000000+01:00 I req cmpl-1 done from 127.0.0.1:50000 finish=stop "
+            "prompt=12 (cache 0) gen=0 ttft=- 0.50s"
+        ),
     ]
     recs = parse_radiance_logs(
         logs,

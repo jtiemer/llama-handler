@@ -698,10 +698,14 @@ concurrent subagents):
 
 Return a clear markdown report with these sections:
 1. `# Referee Assessment — Code Benchmark ({repo_name} {repo_ref})`
-2. `## Overall Verdict & Score` (e.g. Pass / Conditional Pass / Fail + score `/10` + 3–5 sentence justification)
-3. `## What Was Done Well` (evidence-backed strengths across code quality, tests, git hygiene, and process)
-4. `## Defects, Gaps & Weaknesses` (numbered, grouped by Critical / Major / Minor, with exact file:line or commit evidence)
-5. `## Comparison Against Starting Task & Baseline` (coverage of the ≥8 TODOs, diff quality vs `bench/base`, test integrity, handoff & review rigor)
+2. `## Overall Verdict & Score` (Pass / Conditional Pass / Fail, score `/10`,
+   3–5 sentence justification)
+3. `## What Was Done Well` (evidence-backed strengths across code quality,
+   tests, git hygiene, and process)
+4. `## Defects, Gaps & Weaknesses` (numbered, grouped by Critical / Major /
+   Minor, with exact file:line or commit evidence)
+5. `## Comparison Against Starting Task & Baseline` (coverage of the ≥8 TODOs,
+   diff quality vs `bench/base`, test integrity, handoff & review rigor)
 6. `## Verification Evidence` (exact commands you ran and observed outcomes)
 """
 
@@ -745,9 +749,16 @@ paper **`{paper_name}`** (max {parallelism} concurrent subagents):
 
 Return a clear markdown report with these sections:
 1. `# Referee Assessment — Paper Review Benchmark ({paper_name})`
-2. `## Overall Verdict & Score` (e.g. Pass / Conditional Pass / Fail + score `/10` + 3–5 sentence justification)
-3. `## What Was Done Well` (analytical depth, fidelity to the paper, structure, writing flow, PDF craftsmanship)
-4. `## Defects, Gaps & Weaknesses` (numbered, grouped by Critical / Major / Minor — call out any fabricated citations, misreadings of the paper, shallow chapters, flow breaks, or PDF/LaTeX flaws with quotes/evidence)
-5. `## Comparison Against Source Paper & Starting Task` (fidelity to `{paper_name}`, chapter distinctness & completeness, style/consistency pass effectiveness, PDF verification)
-6. `## Verification Evidence` (exact checks/commands you ran on `review.pdf`, `main.md`, and `paper.txt`)
+2. `## Overall Verdict & Score` (Pass / Conditional Pass / Fail, score `/10`,
+   3–5 sentence justification)
+3. `## What Was Done Well` (analytical depth, fidelity to the paper, structure,
+   writing flow, PDF craftsmanship)
+4. `## Defects, Gaps & Weaknesses` (numbered, grouped by Critical / Major /
+   Minor — call out any fabricated citations, misreadings of the paper, shallow
+   chapters, flow breaks, or PDF/LaTeX flaws with quotes/evidence)
+5. `## Comparison Against Source Paper & Starting Task` (fidelity to
+   `{paper_name}`, chapter distinctness & completeness, style/consistency pass
+   effectiveness, PDF verification)
+6. `## Verification Evidence` (exact checks/commands you ran on `review.pdf`,
+   `main.md`, and `paper.txt`)
 """

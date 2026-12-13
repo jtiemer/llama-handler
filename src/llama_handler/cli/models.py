@@ -226,5 +226,6 @@ def cmd_parallel(args: argparse.Namespace) -> None:
     if engine == "llama":
         fetch_models_raw(args.host, eff_port, "llama", reload_config=True)
         print(
-            "Reloaded presets.ini on running llama-server (reload active model for new slot count to take effect)."
+            "Reloaded presets.ini on running llama-server "
+            "(reload active model for new slot count to take effect)."
         )
