@@ -41,10 +41,5 @@ ignore = ["E501"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llama_handler"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"src/llama_handler/data" = "llama_handler/data"
-"src/llama_handler/templates" = "llama_handler/templates"
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
