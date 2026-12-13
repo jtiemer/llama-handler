@@ -108,9 +108,11 @@ def test_cli_models_add_parsing_and_missing_repo(tmp_path: Path, monkeypatch, ca
     assert "missing repository ID" in capsys.readouterr().err
 
     # `models add owner/repo --include '*.rad'` delegates to start_hf_download
+    from llama_handler.cli import models as cli_models
+
     captured: list[tuple] = []
     monkeypatch.setattr(
-        cli,
+        cli_models,
         "start_hf_download",
         lambda repo, cache, include, revision: (
             captured.append((repo, cache, include, revision)),

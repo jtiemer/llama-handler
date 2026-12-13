@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from llama_handler import cli
-from llama_handler.cli import build_parser, cmd_capabilities
+from llama_handler.cli import build_parser, cmd_capabilities, containers, helpers, models
 from llama_handler.common import parse_env_port, resolve_target
 
 
@@ -54,18 +54,18 @@ def test_update_replays_absolute_podman_and_warns_ignored_flags(monkeypatch, cap
     saved_cmd = ["/usr/bin/podman", "run", "-d", "--name", "llama-rocm", "img"]
 
     monkeypatch.setattr(
-        cli,
+        containers,
         "container_info",
         lambda name: {
             "Config": {"CreateCommand": saved_cmd},
             "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
         },
     )
-    monkeypatch.setattr(cli, "_maybe_load_config", lambda args, required=False: None)
-    monkeypatch.setattr(cli, "stop_other_running_targets", lambda *a, **kw: None)
-    monkeypatch.setattr(cli, "wait_for_port_free", lambda *a, **kw: None)
-    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
-    monkeypatch.setattr(cli, "wait_for_server", lambda *a, **kw: True)
+    monkeypatch.setattr(containers, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(containers, "stop_other_running_targets", lambda *a, **kw: None)
+    monkeypatch.setattr(containers, "wait_for_port_free", lambda *a, **kw: None)
+    monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
+    monkeypatch.setattr(containers, "wait_for_server", lambda *a, **kw: True)
 
     parser = build_parser()
     args = parser.parse_args(["update", "llama-rocm", "--lan", "--models-max", "2", "--restart"])
@@ -86,18 +86,18 @@ def test_update_replay_silent_when_no_rebuild_flags(monkeypatch, capsys):
     saved_cmd = ["/usr/bin/podman", "run", "-d", "--name", "llama-rocm", "img"]
 
     monkeypatch.setattr(
-        cli,
+        containers,
         "container_info",
         lambda name: {
             "Config": {"CreateCommand": saved_cmd},
             "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
         },
     )
-    monkeypatch.setattr(cli, "_maybe_load_config", lambda args, required=False: None)
-    monkeypatch.setattr(cli, "stop_other_running_targets", lambda *a, **kw: None)
-    monkeypatch.setattr(cli, "wait_for_port_free", lambda *a, **kw: None)
-    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: None)
-    monkeypatch.setattr(cli, "wait_for_server", lambda *a, **kw: True)
+    monkeypatch.setattr(containers, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(containers, "stop_other_running_targets", lambda *a, **kw: None)
+    monkeypatch.setattr(containers, "wait_for_port_free", lambda *a, **kw: None)
+    monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: None)
+    monkeypatch.setattr(containers, "wait_for_server", lambda *a, **kw: True)
 
     parser = build_parser()
     args = parser.parse_args(["update", "llama-rocm"])
@@ -144,12 +144,12 @@ def test_wait_healthy_or_die_fails_fast_when_container_exits(monkeypatch, capsys
 
     dumped: list[str] = []
     monkeypatch.setattr(engines, "try_api", lambda *a, **kw: None)
-    monkeypatch.setattr(cli, "container_info", lambda name: {"State": {"Running": False}})
-    monkeypatch.setattr(cli, "print_container_logs", lambda name, tail=30: dumped.append(name))
+    monkeypatch.setattr(containers, "container_info", lambda name: {"State": {"Running": False}})
+    monkeypatch.setattr(containers, "print_container_logs", lambda name, tail=30: dumped.append(name))
 
     t0 = time.monotonic()
     with pytest.raises(SystemExit) as exc:
-        cli._wait_healthy_or_die("llama-vulkan", "127.0.0.1", 8080, timeout=30.0)
+        containers._wait_healthy_or_die("llama-vulkan", "127.0.0.1", 8080, timeout=30.0)
     elapsed = time.monotonic() - t0
 
     assert exc.value.code == 1
@@ -160,19 +160,19 @@ def test_wait_healthy_or_die_fails_fast_when_container_exits(monkeypatch, capsys
 
 def test_cmd_restart_health_gates_published_port(monkeypatch):
     probed: list[tuple[str, str, int]] = []
-    monkeypatch.setattr(cli, "get_runtime", lambda: "podman")
+    monkeypatch.setattr(containers, "get_runtime", lambda: "podman")
     monkeypatch.setattr(
-        cli,
+        containers,
         "container_info",
         lambda name: {
             "State": {"Running": False},
             "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "9090"}]}},
         },
     )
-    monkeypatch.setattr(cli, "_prepare_target_config", lambda *a, **kw: (None, None))
-    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: None)
+    monkeypatch.setattr(containers, "_prepare_target_config", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: None)
     monkeypatch.setattr(
-        cli,
+        containers,
         "_wait_healthy_or_die",
         lambda name, host, port, timeout=30.0: probed.append((name, host, port)),
     )
@@ -187,13 +187,13 @@ def test_first_run_memory_setup_prompts_once_and_persists(tmp_path: Path, monkey
     import yaml
 
     cfg_path = tmp_path / "models-config.yaml"
-    monkeypatch.setattr(cli, "_is_interactive_tty", lambda: True)
+    monkeypatch.setattr(helpers, "_is_interactive_tty", lambda: True)
     answers = iter(["2.5", "16", "32"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
 
     parser = build_parser()
     args = parser.parse_args(["config", "show", "--config", str(cfg_path)])
-    cli._ensure_first_run_memory_setup(args)
+    helpers._ensure_first_run_memory_setup(args)
     assert cfg_path.is_file()
     raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     assert raw["hardware"]["min_vram_free_mib"] == 2560
@@ -204,7 +204,7 @@ def test_first_run_memory_setup_prompts_once_and_persists(tmp_path: Path, monkey
     monkeypatch.setattr(
         "builtins.input", lambda _: (_ for _ in ()).throw(AssertionError("should not prompt"))
     )
-    cli._ensure_first_run_memory_setup(args)
+    helpers._ensure_first_run_memory_setup(args)
 
 
 def test_config_init_and_memory_cli_flags(tmp_path: Path):
@@ -242,16 +242,18 @@ def test_health_timeout_defaults_cli_and_env_validation(monkeypatch, capsys):
     from llama_handler.common import parse_env_positive_float
 
     parser = build_parser()
-    monkeypatch.setattr(cli, "DEFAULT_HEALTH_TIMEOUT", None)
-    assert cli._health_timeout_for("llama-vulkan", parser.parse_args(["use", "vulkan"])) == 30.0
-    assert cli._health_timeout_for("radiance", parser.parse_args(["use", "radiance"])) == 45.0
+    monkeypatch.setattr(helpers, "DEFAULT_HEALTH_TIMEOUT", None)
+    assert helpers._health_timeout_for("llama-vulkan", parser.parse_args(["use", "vulkan"])) == 30.0
+    assert helpers._health_timeout_for("radiance", parser.parse_args(["use", "radiance"])) == 45.0
     assert (
-        cli._health_timeout_for("radiance", parser.parse_args(["use", "radiance", "--health-timeout", "20"]))
+        helpers._health_timeout_for(
+            "radiance", parser.parse_args(["use", "radiance", "--health-timeout", "20"])
+        )
         == 20.0
     )
 
-    monkeypatch.setattr(cli, "DEFAULT_HEALTH_TIMEOUT", 15.0)
-    assert cli._health_timeout_for("radiance", parser.parse_args(["restart", "radiance"])) == 15.0
+    monkeypatch.setattr(helpers, "DEFAULT_HEALTH_TIMEOUT", 15.0)
+    assert helpers._health_timeout_for("radiance", parser.parse_args(["restart", "radiance"])) == 15.0
 
     monkeypatch.setenv("LLAMA_HANDLER_HEALTH_TIMEOUT", "12.5")
     assert parse_env_positive_float("LLAMA_HANDLER_HEALTH_TIMEOUT", None) == 12.5
@@ -266,14 +268,16 @@ def test_cmd_stop_refuses_busy_and_cmd_reload_detects_missing_model(monkeypatch,
     from llama_handler.engines import BusyReport, ModelInfo
 
     stopped: list[list[str]] = []
-    monkeypatch.setattr(cli, "get_runtime", lambda: "podman")
+    monkeypatch.setattr(containers, "get_runtime", lambda: "podman")
     monkeypatch.setattr(
-        cli,
+        containers,
         "container_info",
         lambda name: {"State": {"Running": True}, "NetworkSettings": {"Ports": {}}},
     )
-    monkeypatch.setattr(cli, "check_engine_busy", lambda h, p, e: BusyReport(True, 1, 0, ["m1: 1 active"]))
-    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: stopped.append(list(cmd)))
+    monkeypatch.setattr(
+        containers, "check_engine_busy", lambda h, p, e: BusyReport(True, 1, 0, ["m1: 1 active"])
+    )
+    monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: stopped.append(list(cmd)))
 
     parser = build_parser()
     with pytest.raises(SystemExit) as exc:
@@ -286,18 +290,18 @@ def test_cmd_stop_refuses_busy_and_cmd_reload_detects_missing_model(monkeypatch,
     assert stopped == [["podman", "stop", "llama-rocm"]]
 
     # Reload cycle detects model removed from presets.ini after reload (F12)
-    monkeypatch.setattr(cli, "_require_live_engine", lambda args: (8080, "llama"))
-    monkeypatch.setattr(cli, "_prepare_target_config", lambda *a, **kw: (None, None))
-    monkeypatch.setattr(cli, "unload_model", lambda *a, **kw: "unloaded")
+    monkeypatch.setattr(models, "_require_live_engine", lambda args: (8080, "llama"))
+    monkeypatch.setattr(models, "_prepare_target_config", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(models, "unload_model", lambda *a, **kw: "unloaded")
     calls = iter(
         [
             [{"id": "gone-model", "status": {"value": "loaded"}}],
             [{"id": "other-model", "status": {"value": "unloaded"}}],
         ]
     )
-    monkeypatch.setattr(cli, "fetch_models_raw", lambda *a, **kw: next(calls))
+    monkeypatch.setattr(models, "fetch_models_raw", lambda *a, **kw: next(calls))
     monkeypatch.setattr(
-        cli,
+        models,
         "normalize_models",
         lambda raw, eng: [ModelInfo(id=m["id"], status=m["status"]["value"], engine=eng) for m in raw],
     )
@@ -309,9 +313,17 @@ def test_cmd_stop_refuses_busy_and_cmd_reload_detects_missing_model(monkeypatch,
 
 def test_cmd_parallel_radiance_live_and_use_already_running(monkeypatch):
     updated: list[tuple[str, int, int, str | None]] = []
-    monkeypatch.setattr(cli, "preflight_port_and_engine", lambda h, p: (8080, "radiance"))
+    monkeypatch.setattr(models, "preflight_port_and_engine", lambda h, p: (8080, "radiance"))
     monkeypatch.setattr(
-        cli,
+        models,
+        "set_radiance_parallel",
+        lambda h, p, count, model_id=None: (
+            updated.append((h, p, count, model_id)),
+            {"max_in_flight": count},
+        )[1],
+    )
+    monkeypatch.setattr(
+        containers,
         "set_radiance_parallel",
         lambda h, p, count, model_id=None: (
             updated.append((h, p, count, model_id)),
@@ -323,10 +335,10 @@ def test_cmd_parallel_radiance_live_and_use_already_running(monkeypatch):
     assert updated == [("127.0.0.1", 8080, 6, None)]
 
     # `use radiance --parallel 5` when already running applies live without restart
-    monkeypatch.setattr(cli, "_ensure_first_run_memory_setup", lambda args: None)
-    monkeypatch.setattr(cli, "_prepare_target_config", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(containers, "_ensure_first_run_memory_setup", lambda args: None)
+    monkeypatch.setattr(containers, "_prepare_target_config", lambda *a, **kw: (None, None))
     monkeypatch.setattr(
-        cli,
+        containers,
         "container_info",
         lambda name: {"State": {"Running": True}, "Config": {"Labels": {"llama-handler.port": "8080"}}},
     )
