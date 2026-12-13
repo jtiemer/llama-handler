@@ -203,3 +203,46 @@ def test_build_cmds_docker_omits_podman_annotation_and_uses_group_add(tmp_path: 
     assert rad_docker[0] == "docker"
     assert "run.oci.keep_original_groups=1" not in rad_docker
     assert "--group-add" in rad_docker and "989" in rad_docker
+
+
+def test_build_cmds_apply_memory_limit_and_vram_margin(tmp_path: Path, monkeypatch):
+    rad_cfg = tmp_path / "radiance.yaml"
+    rad_cfg.write_text("server: {host: 127.0.0.1, port: 8080}\nmodels: {}\n")
+    monkeypatch.delenv("RADIANCE_API_KEY", raising=False)
+
+    llama_cmd = container.build_llama_create_cmd(
+        "llama-vulkan",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=2048,
+        extra_args=[],
+        memory_limit_mib=32768,
+        runtime="podman",
+    )
+    assert "--memory" in llama_cmd and "32768m" in llama_cmd
+    assert "--models-memory-margin" in llama_cmd and "2048" in llama_cmd
+
+    llama_disabled = container.build_llama_create_cmd(
+        "llama-vulkan",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=0,
+        extra_args=[],
+        memory_limit_mib=None,
+        runtime="podman",
+    )
+    assert "--memory" not in llama_disabled
+    assert "--models-memory-margin" not in llama_disabled
+
+    rad_cmd = container.build_radiance_create_cmd(
+        port=8080,
+        hf_cache=tmp_path,
+        radiance_config=rad_cfg,
+        memory_limit_mib=24576,
+        runtime="podman",
+    )
+    assert "--memory" in rad_cmd and "24576m" in rad_cmd

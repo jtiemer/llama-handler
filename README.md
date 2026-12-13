@@ -81,7 +81,7 @@ skeleton: [`examples/models-config.yaml`](examples/models-config.yaml)).
 | `models` / `list` / `ls` | List active models (`--json`, `--reload`), `--scan` HF cache, or `models add <owner/repo>` |
 | `load` / `unload` / `reload [target]` | Model lifecycle across both llama.cpp and Radiance (`--park` on Radiance) |
 | `parallel <N> [model]` | Live concurrency cap on Radiance, or re-render + reload `presets.ini` on llama.cpp |
-| `config init\|render\|scan\|show` | Initialize, render Jinja2 configs, scan HF cache, inspect active config |
+| `config init\|memory\|render\|scan\|show` | Initialize, configure VRAM/RAM reserves, render Jinja2 configs, scan HF cache, inspect active config |
 
 Global flags `--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`,
 `--hardware-profile`, `--runtime` work before **or after** the subcommand.
@@ -90,7 +90,7 @@ Global flags `--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`,
 
 | Profile | Detection | Default Parallel | Notes |
 |---|---|---|---|
-| `r9700` | `gfx1201` / PCI `1002:7551` (32 GiB VRAM) | `4` | Discrete RDNA4; Radiance auto-loads `libr4d`, `gpu-headroom-mib: 768` |
+| `r9700` | `gfx1201` / PCI `1002:7551` (32 GiB VRAM) | `4` | Discrete RDNA4; Radiance auto-loads `libr4d`, `gpu-headroom-mib: 2048` (2 GiB desktop reserve) |
 | `strix-halo` | `gfx1151` / `gfx115x` / PCI `1002:1586` | `4` | Unified-memory APU; Radiance auto-loads `libhalo`, `placement: vram`, `gpu-headroom-mib: 4096`; strips CPU `override-tensor` and sets unified-memory ROCm env vars |
 | `generic` | Fallback | `3` | Conservative defaults |
 

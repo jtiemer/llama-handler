@@ -237,6 +237,7 @@ def build_llama_create_cmd(
     lan: bool = False,
     restart: str | None = None,
     hardware: HardwareProfile | None = None,
+    memory_limit_mib: int | None = None,
     runtime: str | None = None,
 ) -> list[str]:
     """Build `<runtime> run -d ...` argv for `llama-rocm` or `llama-vulkan`."""
@@ -268,6 +269,9 @@ def build_llama_create_cmd(
     if restart:
         cmd.extend(["--restart", restart])
 
+    if memory_limit_mib is not None and memory_limit_mib > 0:
+        cmd.extend(["--memory", f"{memory_limit_mib}m"])
+
     cmd.extend(
         [
             "-v",
@@ -294,7 +298,7 @@ def build_llama_create_cmd(
         )
     if models_max is not None:
         cmd.extend(["--models-max", str(models_max)])
-    if memory_margin is not None:
+    if memory_margin is not None and memory_margin > 0:
         cmd.extend(["--models-memory-margin", str(memory_margin)])
     for extra in extra_args:
         cmd.extend(shlex.split(extra))
@@ -313,6 +317,7 @@ def build_radiance_create_cmd(
     seccomp: str | None = None,
     extra_args: list[str] | None = None,
     allow_keyless_lan: bool = False,
+    memory_limit_mib: int | None = None,
     runtime: str | None = None,
 ) -> list[str]:
     """Build `<runtime> run -d ...` argv for the `radiance` fleet container.
@@ -373,6 +378,12 @@ def build_radiance_create_cmd(
                 "(rootless: `systemctl --user enable --now podman-restart.service`).",
                 file=sys.stderr,
             )
+
+    eff_mem = memory_limit_mib
+    if eff_mem is None and cfg is not None:
+        eff_mem = cfg.memory_reserves.effective_container_ram_mib(cfg.hardware.ram_mib)
+    if eff_mem is not None and eff_mem > 0:
+        cmd.extend(["--memory", f"{eff_mem}m"])
 
     if api_key:
         # Pass via -e NAME (reads from current process env so key stays out of CreateCommand argv!)

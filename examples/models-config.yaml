@@ -24,6 +24,15 @@ hardware:
   # (`max-num-seqs`). Leave unset / null to use the hardware profile default
   # (4 on R9700 and Strix Halo, 3 on generic).
   parallel: 4
+  # Minimum VRAM to leave free on discrete GPUs for a smooth desktop (MiB; default: 2048 = 2 GiB).
+  # Maps to Radiance `memory.gpu-headroom-mib` and llama.cpp `fit-target` / `--models-memory-margin`.
+  min_vram_free_mib: 2048
+  # Minimum available system RAM to reserve for the OS & everything except LLMs (MiB; default: 16384 = 16 GiB).
+  # Maps to Radiance `memory.host-headroom-mib` and caps container RAM on smaller hosts.
+  min_ram_free_mib: 16384
+  # Maximum system RAM to allow LLM containers to use (MiB; default: 32768 = 32 GiB; null/0 = unlimited).
+  # Maps to container `--memory` and Radiance `memory.host-mib`.
+  max_llm_ram_mib: 32768
 
 paths:
   # Host Hugging Face cache directory (mounted into containers)
@@ -57,8 +66,9 @@ radiance:
   # Optional ROCR_VISIBLE_DEVICES card index (omit or null for all cards)
   gpu: 0
   memory:
-    # Default headroom per card; overridden automatically on Strix Halo
-    gpu-headroom-mib: 768
+    # Default discrete-GPU headroom (2 GiB for desktop); automatically driven by
+    # `hardware.min_vram_free_mib` / `min_ram_free_mib` / `max_llm_ram_mib` when omitted.
+    gpu-headroom-mib: 2048
   profiles:
     strix-halo:
       gpu-headroom-mib: 4096
