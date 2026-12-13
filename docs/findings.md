@@ -33,6 +33,14 @@ model (~20 GB of weights at Q4_K_M, so it fits the 32 GB card with modest
 context). Best context size, batch size, and MoE offload parameters are
 unverified.
 
+> **Update (resolved):** Verified on the R9700 (32 GiB VRAM) using
+> `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` (`n-gpu-layers = all`, `flash-attn = on`,
+> `ctx-size = 262144` with `q8_0` KV cache, `override-tensor = per_layer_token_embd=CPU`,
+> `load-mode = mmap`, `lazy-mode = on`, built-in `draft-mtp` depth 2) and on
+> Radiance via `davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4` (`tp: 1`, `kv-cache-dtype: i8`,
+> `max-model-len: 200000`, `num-speculative-tokens: 2`). Working templates live in
+> [`examples/models-config.yaml`](../examples/models-config.yaml).
+
 ## Current state (verified 2026-12-06)
 
 - `python3 llama-handler capabilities` runs clean.
