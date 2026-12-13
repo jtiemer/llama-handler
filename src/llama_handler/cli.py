@@ -317,13 +317,31 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
 
     print(f"Creating and starting '{name}' ({image_label})...")
     run_cmd(cmd)
-    print(f"Waiting for server health on http://{args.host}:{args.port}...")
     health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
-    if not wait_for_server(args.host, args.port, timeout=health_timeout):
-        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
+    _wait_healthy_or_die(name, args.host, args.port, timeout=health_timeout)
+    print(f"Container '{name}' ({target}) started on http://{args.host}:{args.port}")
+
+
+def _wait_healthy_or_die(name: str, host: str, port: int, timeout: float = 30.0) -> None:
+    """Poll `/health` until ready; fail fast with logs if the container exits or times out."""
+    print(f"Waiting for server health on http://{host}:{port}...")
+    exited = False
+
+    def _is_running() -> bool:
+        nonlocal exited
+        info = container_info(name)
+        running = bool(info and info.get("State", {}).get("Running"))
+        if not running:
+            exited = True
+        return running
+
+    if not wait_for_server(host, port, timeout=timeout, is_alive=_is_running):
+        if exited:
+            print(f"error: '{name}' exited before becoming healthy", file=sys.stderr)
+        else:
+            print(f"error: '{name}' did not become healthy within {int(timeout)}s", file=sys.stderr)
         print_container_logs(name)
         sys.exit(1)
-    print(f"Container '{name}' ({target}) started on http://{args.host}:{args.port}")
 
 
 def cmd_create(args: argparse.Namespace) -> None:
@@ -359,12 +377,8 @@ def cmd_use(args: argparse.Namespace) -> None:
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
     run_cmd([get_runtime(), "start", name])
     eff_port = (host_ports_from_info(info) or [args.port])[0]
-    print(f"Waiting for server health on http://{args.host}:{eff_port}...")
     health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
-    if not wait_for_server(args.host, eff_port, timeout=health_timeout):
-        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
-        print_container_logs(name)
-        sys.exit(1)
+    _wait_healthy_or_die(name, args.host, eff_port, timeout=health_timeout)
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
 
 
@@ -383,12 +397,8 @@ def cmd_start(args: argparse.Namespace) -> None:
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
     run_cmd([get_runtime(), "start", name])
     eff_port = (host_ports_from_info(info) or [args.port])[0]
-    print(f"Waiting for server health on http://{args.host}:{eff_port}...")
     health_timeout = 60.0 if TARGETS[target]["engine"] == "radiance" else 30.0
-    if not wait_for_server(args.host, eff_port, timeout=health_timeout):
-        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
-        print_container_logs(name)
-        sys.exit(1)
+    _wait_healthy_or_die(name, args.host, eff_port, timeout=health_timeout)
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
 
 
@@ -426,7 +436,10 @@ def cmd_restart(args: argparse.Namespace) -> None:
             print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
             die(f"refusing to restart busy container '{name}' (pass --force to restart anyway)")
     run_cmd([get_runtime(), "restart", name])
-    print(f"Restarted '{name}'")
+    eff_port = (host_ports_from_info(info) or [args.port])[0]
+    health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
+    _wait_healthy_or_die(name, args.host, eff_port, timeout=health_timeout)
+    print(f"Restarted '{name}' ({target}) on http://{args.host}:{eff_port}")
 
 
 def cmd_remove(args: argparse.Namespace) -> None:
@@ -526,12 +539,8 @@ def cmd_update(args: argparse.Namespace) -> None:
         _do_create(args, target)
         return
 
-    print(f"Waiting for server health on http://{args.host}:{probe_port}...")
     health_timeout = 60.0 if tcfg["engine"] == "radiance" else 30.0
-    if not wait_for_server(args.host, probe_port, timeout=health_timeout):
-        print(f"error: '{name}' did not become healthy within {int(health_timeout)}s", file=sys.stderr)
-        print_container_logs(name)
-        sys.exit(1)
+    _wait_healthy_or_die(name, args.host, probe_port, timeout=health_timeout)
     print(f"Updated and started '{name}' ({target})")
 
 
