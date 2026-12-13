@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from llama_handler import cli
 from llama_handler.cli import build_parser, cmd_capabilities
 from llama_handler.common import resolve_target
 
@@ -39,3 +40,58 @@ def test_capabilities_lists_all_targets_and_commands(capsys):
     assert "hardware (hw)" in out
     assert "parallel" in out
     assert "config" in out
+
+
+def test_update_replays_absolute_podman_and_warns_ignored_flags(monkeypatch, capsys):
+    executed: list[list[str]] = []
+    saved_cmd = ["/usr/bin/podman", "run", "-d", "--name", "llama-rocm", "img"]
+
+    monkeypatch.setattr(
+        cli,
+        "container_info",
+        lambda name: {
+            "Config": {"CreateCommand": saved_cmd},
+            "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
+        },
+    )
+    monkeypatch.setattr(cli, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(cli, "stop_other_running_targets", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
+    monkeypatch.setattr(cli, "wait_for_server", lambda *a, **kw: True)
+
+    parser = build_parser()
+    args = parser.parse_args(["update", "llama-rocm", "--lan", "--models-max", "2", "--restart"])
+    cli.cmd_update(args)
+
+    captured = capsys.readouterr()
+    # Replayed saved CreateCommand starting with /usr/bin/podman
+    assert saved_cmd in executed
+    # Warned about ignored rebuild-only flags with --reset-args hint
+    assert "ignoring rebuild-only flag(s)" in captured.err
+    assert "--lan" in captured.err
+    assert "--models-max" in captured.err
+    assert "--restart" in captured.err
+    assert "--reset-args" in captured.err
+
+
+def test_update_replay_silent_when_no_rebuild_flags(monkeypatch, capsys):
+    saved_cmd = ["/usr/bin/podman", "run", "-d", "--name", "llama-rocm", "img"]
+
+    monkeypatch.setattr(
+        cli,
+        "container_info",
+        lambda name: {
+            "Config": {"CreateCommand": saved_cmd},
+            "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
+        },
+    )
+    monkeypatch.setattr(cli, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(cli, "stop_other_running_targets", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: None)
+    monkeypatch.setattr(cli, "wait_for_server", lambda *a, **kw: True)
+
+    parser = build_parser()
+    args = parser.parse_args(["update", "llama-rocm"])
+    cli.cmd_update(args)
+
+    assert "ignoring rebuild-only flag(s)" not in capsys.readouterr().err

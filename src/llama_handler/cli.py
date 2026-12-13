@@ -301,7 +301,7 @@ def _do_create(args: argparse.Namespace, target: str) -> None:
             port=args.port,
             hf_cache=hf_cache,
             preset_file=preset_rel,
-            models_max=getattr(args, "models_max", 1),
+            models_max=1 if getattr(args, "models_max", None) is None else args.models_max,
             memory_margin=getattr(args, "memory_margin", None),
             extra_args=getattr(args, "extra", []),
             lan=getattr(args, "lan", False),
@@ -448,6 +448,32 @@ def cmd_logs(args: argparse.Namespace) -> None:
         sys.exit(130)
 
 
+def _ignored_update_replay_flags(args: argparse.Namespace) -> list[str]:
+    """Return rebuild-only CLI flags explicitly passed on `update` without `--reset-args`."""
+    ignored: list[str] = []
+    if getattr(args, "parallel", None) is not None:
+        ignored.append("--parallel")
+    if getattr(args, "models_max", None) is not None:
+        ignored.append("--models-max")
+    if getattr(args, "memory_margin", None) is not None:
+        ignored.append("--memory-margin")
+    if getattr(args, "lan", False):
+        ignored.append("--lan")
+    if getattr(args, "allow_keyless_lan", False):
+        ignored.append("--allow-keyless-lan")
+    if getattr(args, "restart", None) is not None:
+        ignored.append("--restart")
+    if getattr(args, "gpu", None) is not None:
+        ignored.append("--gpu")
+    if getattr(args, "seccomp", None) is not None:
+        ignored.append("--seccomp")
+    if getattr(args, "extra", None):
+        ignored.append("--extra")
+    if getattr(args, "port", DEFAULT_PORT) != DEFAULT_PORT:
+        ignored.append("--port")
+    return ignored
+
+
 def cmd_update(args: argparse.Namespace) -> None:
     target = resolve_target(args.target)
     tcfg = TARGETS[target]
@@ -461,6 +487,15 @@ def cmd_update(args: argparse.Namespace) -> None:
         create_cmd = info.get("Config", {}).get("CreateCommand")
         if isinstance(create_cmd, list) and create_cmd and Path(create_cmd[0]).name == "podman":
             saved_cmd = create_cmd
+
+    if saved_cmd and not args.reset_args:
+        ignored = _ignored_update_replay_flags(args)
+        if ignored:
+            print(
+                f"Warning: replaying saved container arguments; ignoring rebuild-only flag(s): "
+                f"{', '.join(ignored)} (pass --reset-args to rebuild '{name}' with these flags).",
+                file=sys.stderr,
+            )
 
     if not saved_cmd or args.reset_args:
         _prepare_target_config(target, args, force_render=True)
@@ -821,7 +856,7 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
     p.add_argument(
         "--models-max",
         type=int,
-        default=1,
+        default=None if is_update else 1,
         help=f"llama.cpp max models loaded simultaneously (default: 1){suffix}",
     )
     p.add_argument(
