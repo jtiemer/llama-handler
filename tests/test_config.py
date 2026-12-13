@@ -173,3 +173,59 @@ def test_scan_hf_cache_and_path_resolution(tmp_path: Path):
     )
     assert resolve_hf_model_path(hf_cache, "/models/direct.rad") == "/models/direct.rad"
     assert resolve_hf_model_path(hf_cache, "hf_hub:foo/bar.rad") == "/models/foo/bar.rad"
+
+
+def test_memory_reserves_defaults_prompt_persistence_and_rendering(tmp_path: Path):
+    from llama_handler.config import (
+        build_presets_context,
+        build_radiance_doc,
+        has_memory_reserves_configured,
+        prompt_memory_reserves,
+        save_memory_reserves_to_yaml,
+    )
+    from llama_handler.hardware import PROFILES, MemoryReserves
+
+    hf_cache = tmp_path / "hf"
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    master = tmp_path / "models-config.yaml"
+    master.write_text(
+        "# top comment\nhardware:\n  profile: r9700\n  parallel: 4\npaths:\n  hf_cache: "
+        f"{hf_cache}\n  radiance_config: {rad_cfg}\nmodels: {{}}\n",
+        encoding="utf-8",
+    )
+
+    raw_before = yaml.safe_load(master.read_text(encoding="utf-8"))
+    assert has_memory_reserves_configured(raw_before) is False
+
+    # Prompt accepts blank (default 2 GiB), custom 12 GiB, and 0 (unlimited)
+    answers = iter(["", "12", "0"])
+    res = prompt_memory_reserves(PROFILES["r9700"], input_fn=lambda _: next(answers))
+    assert res == MemoryReserves(min_vram_free_mib=2048, min_ram_free_mib=12288, max_llm_ram_mib=None)
+
+    save_memory_reserves_to_yaml(master, res)
+    saved_text = master.read_text(encoding="utf-8")
+    assert "# top comment" in saved_text
+    raw_after = yaml.safe_load(saved_text)
+    assert has_memory_reserves_configured(raw_after) is True
+    assert raw_after["hardware"]["min_vram_free_mib"] == 2048
+    assert raw_after["hardware"]["min_ram_free_mib"] == 12288
+    assert raw_after["hardware"]["max_llm_ram_mib"] is None
+
+    # Update existing values in place
+    res2 = MemoryReserves(min_vram_free_mib=3072, min_ram_free_mib=16384, max_llm_ram_mib=32768)
+    save_memory_reserves_to_yaml(master, res2)
+    cfg = load_master_config(master)
+    assert cfg.memory_reserves == res2
+
+    # Discrete GPU rendering applies fit-target + Radiance headroom/host-mib
+    presets_ctx = build_presets_context(cfg)
+    assert presets_ctx["global_defaults"]["fit-target"] == "3072"
+
+    rad_doc = build_radiance_doc(cfg, port=8080)
+    assert rad_doc["memory"]["gpu-headroom-mib"] == 3072
+    assert rad_doc["memory"]["host-headroom-mib"] == 16384
+    assert rad_doc["memory"]["host-mib"] == 32768
+
+    # Effective container cap respects host RAM minus min_ram_free_mib on smaller hosts
+    assert res2.effective_container_ram_mib(65536) == 32768
+    assert res2.effective_container_ram_mib(32768) == 16384

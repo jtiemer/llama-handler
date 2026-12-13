@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -178,3 +179,58 @@ def test_cmd_restart_health_gates_published_port(monkeypatch):
     args = parser.parse_args(["restart", "llama-rocm"])
     cli.cmd_restart(args)
     assert probed == [("llama-rocm", "127.0.0.1", 9090)]
+
+
+def test_first_run_memory_setup_prompts_once_and_persists(tmp_path: Path, monkeypatch):
+    import yaml
+
+    cfg_path = tmp_path / "models-config.yaml"
+    monkeypatch.setattr(cli, "_is_interactive_tty", lambda: True)
+    answers = iter(["2.5", "16", "32"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    parser = build_parser()
+    args = parser.parse_args(["config", "show", "--config", str(cfg_path)])
+    cli._ensure_first_run_memory_setup(args)
+    assert cfg_path.is_file()
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert raw["hardware"]["min_vram_free_mib"] == 2560
+    assert raw["hardware"]["min_ram_free_mib"] == 16384
+    assert raw["hardware"]["max_llm_ram_mib"] == 32768
+
+    # Second invocation MUST NOT prompt again once configured
+    monkeypatch.setattr(
+        "builtins.input", lambda _: (_ for _ in ()).throw(AssertionError("should not prompt"))
+    )
+    cli._ensure_first_run_memory_setup(args)
+
+
+def test_config_init_and_memory_cli_flags(tmp_path: Path):
+    import yaml
+
+    cfg_path = tmp_path / "models-config.yaml"
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "config",
+            "init",
+            "--config",
+            str(cfg_path),
+            "--min-vram-gb",
+            "2",
+            "--min-ram-free-gb",
+            "16",
+            "--max-llm-ram-gb",
+            "32",
+        ]
+    )
+    cli.cmd_config(args)
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert raw["hardware"]["min_vram_free_mib"] == 2048
+    assert raw["hardware"]["min_ram_free_mib"] == 16384
+    assert raw["hardware"]["max_llm_ram_mib"] == 32768
+
+    args2 = parser.parse_args(["config", "memory", "--config", str(cfg_path), "--max-llm-ram-gb", "0"])
+    cli.cmd_config(args2)
+    raw2 = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert raw2["hardware"]["max_llm_ram_mib"] is None

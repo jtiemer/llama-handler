@@ -8,6 +8,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+DEFAULT_MIN_VRAM_FREE_MIB = 2048  # 2 GiB desktop VRAM reserve on discrete GPUs
+DEFAULT_MIN_RAM_FREE_MIB = 16384  # 16 GiB host RAM reserve for OS & apps
+DEFAULT_MAX_LLM_RAM_MIB = 32768  # 32 GiB default max host RAM for containers / LLMs
+
+
+@dataclass(frozen=True)
+class MemoryReserves:
+    """Configured VRAM headroom and host RAM reserves/caps (in MiB)."""
+
+    min_vram_free_mib: int = DEFAULT_MIN_VRAM_FREE_MIB
+    min_ram_free_mib: int = DEFAULT_MIN_RAM_FREE_MIB
+    max_llm_ram_mib: int | None = DEFAULT_MAX_LLM_RAM_MIB
+
+    def effective_container_ram_mib(self, host_ram_mib: int | None) -> int | None:
+        """Compute effective container RAM cap respecting both `max_llm_ram_mib` and `min_ram_free_mib`."""
+        limit = self.max_llm_ram_mib if (self.max_llm_ram_mib and self.max_llm_ram_mib > 0) else None
+        if host_ram_mib is not None and self.min_ram_free_mib > 0:
+            avail = host_ram_mib - self.min_ram_free_mib
+            if avail >= 1024:
+                limit = avail if limit is None else min(limit, avail)
+        return limit
+
 
 @dataclass(frozen=True)
 class CpuInfo:
@@ -53,7 +75,7 @@ PROFILES: dict[str, HardwareProfile] = {
         # 4 concurrent client slots hit the sweet spot before KV pressure or
         # recurrent state squeezes long-context sessions.
         default_parallel=4,
-        radiance_gpu_headroom_mib=768,
+        radiance_gpu_headroom_mib=2048,
         radiance_placement="auto",
         radiance_prefix_cache_mib=2048,
         radiance_kernels=None,  # libr4d auto-selected for gfx1201
@@ -105,7 +127,7 @@ PROFILES: dict[str, HardwareProfile] = {
         vram_mib=None,
         ram_mib=None,
         default_parallel=3,
-        radiance_gpu_headroom_mib=512,
+        radiance_gpu_headroom_mib=2048,
         radiance_placement="auto",
         radiance_prefix_cache_mib=1024,
         radiance_kernels=None,

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib.resources
 import os
+import re
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,10 +23,18 @@ from llama_handler.common import (
     DEFAULT_RADIANCE_IMAGE,
     die,
 )
-from llama_handler.hardware import HardwareProfile, detect_hardware
+from llama_handler.hardware import (
+    DEFAULT_MAX_LLM_RAM_MIB,
+    DEFAULT_MIN_RAM_FREE_MIB,
+    DEFAULT_MIN_VRAM_FREE_MIB,
+    HardwareProfile,
+    MemoryReserves,
+    detect_hardware,
+)
 
 LLAMA_ENGINES = {"llama-rocm", "llama-vulkan"}
 ALL_ENGINES = {"llama-rocm", "llama-vulkan", "radiance"}
+MEMORY_RESERVE_KEYS = ("min_vram_free_mib", "min_ram_free_mib", "max_llm_ram_mib")
 
 
 @dataclass
@@ -48,6 +59,170 @@ class MasterConfig:
     hf_cache: Path
     presets_path: Path
     radiance_config_path: Path
+    memory_reserves: MemoryReserves = field(default_factory=MemoryReserves)
+
+
+def has_memory_reserves_configured(raw: dict[str, Any]) -> bool:
+    """Return True if all 3 memory reserve keys are explicitly present under `hardware:`."""
+    hw_sec = raw.get("hardware")
+    if not isinstance(hw_sec, dict):
+        return False
+    return all(k in hw_sec for k in MEMORY_RESERVE_KEYS)
+
+
+def parse_memory_reserves(raw: dict[str, Any]) -> MemoryReserves:
+    """Parse desktop VRAM headroom and host RAM reserves/caps from `hardware:`."""
+    hw_sec = raw.get("hardware")
+    if not isinstance(hw_sec, dict):
+        return MemoryReserves()
+
+    def _parse_nonneg(key: str, default: int | None) -> int | None:
+        if key not in hw_sec:
+            return default
+        val = hw_sec[key]
+        if val is None:
+            return None
+        if isinstance(val, bool) or not isinstance(val, int | float) or val < 0:
+            die(f"invalid hardware.{key}: {val!r} (expected non-negative MiB integer or null)")
+        iv = int(val)
+        return None if (key == "max_llm_ram_mib" and iv == 0) else iv
+
+    min_vram = _parse_nonneg("min_vram_free_mib", DEFAULT_MIN_VRAM_FREE_MIB)
+    min_ram = _parse_nonneg("min_ram_free_mib", DEFAULT_MIN_RAM_FREE_MIB)
+    max_ram = _parse_nonneg("max_llm_ram_mib", DEFAULT_MAX_LLM_RAM_MIB)
+    return MemoryReserves(
+        min_vram_free_mib=DEFAULT_MIN_VRAM_FREE_MIB if min_vram is None else min_vram,
+        min_ram_free_mib=DEFAULT_MIN_RAM_FREE_MIB if min_ram is None else min_ram,
+        max_llm_ram_mib=max_ram,
+    )
+
+
+def _format_gib(mib: int | None) -> str:
+    if mib is None or mib == 0:
+        return "0"
+    if mib % 1024 == 0:
+        return str(mib // 1024)
+    return f"{mib / 1024:.1f}"
+
+
+def prompt_memory_reserves(
+    hw: HardwareProfile,
+    *,
+    existing: MemoryReserves | None = None,
+    input_fn: Callable[[str], str] | None = None,
+) -> MemoryReserves:
+    """Interactively prompt for VRAM headroom and system RAM reserves/caps (in GiB)."""
+    reader = input_fn if input_fn is not None else input
+    defaults = existing or MemoryReserves()
+    vram_note = f"{hw.vram_mib / 1024:.1f} GiB VRAM" if hw.vram_mib else "VRAM unknown"
+    ram_note = f"{hw.ram_mib / 1024:.1f} GiB RAM" if hw.ram_mib else "RAM unknown"
+    print(f"Memory reserve setup (detected: {hw.name}, {vram_note}, {ram_note}):", file=sys.stderr)
+
+    def _ask_gib(
+        prompt_text: str, default_mib: int | None, *, allow_zero_unlimited: bool = False
+    ) -> int | None:
+        default_str = _format_gib(default_mib)
+        while True:
+            try:
+                raw = reader(f"  {prompt_text} [{default_str}]: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("", file=sys.stderr)
+                return default_mib
+            if not raw:
+                return default_mib
+            if allow_zero_unlimited and raw.lower() in {"0", "none", "unlimited"}:
+                return None
+            try:
+                val = float(raw)
+                if val < 0:
+                    raise ValueError
+            except ValueError:
+                print("  Please enter a non-negative number in GiB (e.g. 2, 16, 32).", file=sys.stderr)
+                continue
+            mib = round(val * 1024)
+            return None if (allow_zero_unlimited and mib == 0) else mib
+
+    min_vram = _ask_gib(
+        "Minimum VRAM to keep free on discrete GPU for desktop (GiB)",
+        defaults.min_vram_free_mib,
+    )
+    min_ram = _ask_gib(
+        "Minimum available system memory (RAM) for everything except LLMs (GiB)",
+        defaults.min_ram_free_mib,
+    )
+    max_ram = _ask_gib(
+        "Maximum system memory (RAM) to use for LLM containers (GiB, 0 = unlimited)",
+        defaults.max_llm_ram_mib,
+        allow_zero_unlimited=True,
+    )
+    return MemoryReserves(
+        min_vram_free_mib=defaults.min_vram_free_mib if min_vram is None else min_vram,
+        min_ram_free_mib=defaults.min_ram_free_mib if min_ram is None else min_ram,
+        max_llm_ram_mib=max_ram,
+    )
+
+
+def save_memory_reserves_to_yaml(path: Path, reserves: MemoryReserves) -> None:
+    """Persist memory reserve settings under `hardware:` in `models-config.yaml`, preserving comments."""
+    values: dict[str, str] = {
+        "min_vram_free_mib": str(reserves.min_vram_free_mib),
+        "min_ram_free_mib": str(reserves.min_ram_free_mib),
+        "max_llm_ram_mib": "null" if reserves.max_llm_ram_mib is None else str(reserves.max_llm_ram_mib),
+    }
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+
+    # Locate the top-level `hardware:` block.
+    hw_start: int | None = None
+    hw_end = len(lines)
+    for i, line in enumerate(lines):
+        if re.match(r"^hardware\s*:\s*(?:#.*)?$", line):
+            hw_start = i
+            continue
+        if hw_start is not None and line and not line[0].isspace() and not line.lstrip().startswith("#"):
+            hw_end = i
+            break
+
+    if hw_start is None:
+        # Append a clean `hardware:` block if missing.
+        suffix = "\n" if text and not text.endswith("\n") else ""
+        block = (
+            f"{suffix}hardware:\n"
+            f"  min_vram_free_mib: {values['min_vram_free_mib']}\n"
+            f"  min_ram_free_mib: {values['min_ram_free_mib']}\n"
+            f"  max_llm_ram_mib: {values['max_llm_ram_mib']}\n"
+        )
+        path.write_text(text + block, encoding="utf-8")
+        return
+
+    updated: set[str] = set()
+    new_block: list[str] = []
+    for line in lines[hw_start:hw_end]:
+        replaced = False
+        for key, val in values.items():
+            m = re.match(rf"^(\s+{re.escape(key)}\s*:\s*).*?(\s*(?:#.*)?)$", line.rstrip("\r\n"))
+            if m:
+                eol = "\n" if line.endswith("\n") else ""
+                new_block.append(f"{m.group(1)}{val}{m.group(2)}{eol}")
+                updated.add(key)
+                replaced = True
+                break
+        if not replaced:
+            new_block.append(line)
+
+    missing = [k for k in MEMORY_RESERVE_KEYS if k not in updated]
+    if missing:
+        # Insert missing keys right after the last non-blank line in `hardware:`.
+        insert_at = len(new_block)
+        while insert_at > 1 and not new_block[insert_at - 1].strip():
+            insert_at -= 1
+        additions = [f"  {k}: {values[k]}\n" for k in missing]
+        if new_block and insert_at > 0 and not new_block[insert_at - 1].endswith("\n"):
+            new_block[insert_at - 1] += "\n"
+        new_block[insert_at:insert_at] = additions
+
+    out = "".join(lines[:hw_start] + new_block + lines[hw_end:])
+    path.write_text(out, encoding="utf-8")
 
 
 def _format_ini_value(value: Any) -> str:
@@ -129,6 +304,8 @@ def load_master_config(
     rad_cfg_raw = paths_section.get("radiance_config") or DEFAULT_RADIANCE_CONFIG_PATH
     radiance_config_path = Path(rad_cfg_raw).expanduser().resolve()
 
+    reserves = parse_memory_reserves(raw)
+
     return MasterConfig(
         path=path,
         raw=raw,
@@ -137,6 +314,7 @@ def load_master_config(
         hf_cache=hf_cache,
         presets_path=presets_path,
         radiance_config_path=radiance_config_path,
+        memory_reserves=reserves,
     )
 
 
@@ -178,6 +356,10 @@ def build_presets_context(cfg: MasterConfig) -> dict[str, Any]:
     # Apply effective client parallelism as global default (model entries may override
     # unless CLI --parallel was explicitly forced — handled via cfg.parallel).
     raw_defaults["parallel"] = cfg.parallel
+
+    # Reserve desktop VRAM on discrete GPUs via llama-server's `--fit-target` unless explicitly set.
+    if not cfg.hardware.unified_memory and cfg.memory_reserves.min_vram_free_mib > 0:
+        raw_defaults.setdefault("fit-target", cfg.memory_reserves.min_vram_free_mib)
 
     global_defaults = {k: _format_ini_value(v) for k, v in raw_defaults.items() if v is not None}
 
@@ -359,7 +541,19 @@ def build_radiance_doc(
     memory: dict[str, Any] = dict(rad_cfg.get("memory") or {})
     memory = _merge_profile_overrides(memory, rad_cfg.get("profiles"), cfg.hardware.name)
     if "gpu-headroom-mib" not in memory and "gpu-memory-mib" not in memory:
-        memory["gpu-headroom-mib"] = cfg.hardware.radiance_gpu_headroom_mib
+        if cfg.hardware.unified_memory:
+            memory["gpu-headroom-mib"] = max(
+                cfg.memory_reserves.min_vram_free_mib,
+                cfg.hardware.radiance_gpu_headroom_mib,
+            )
+        else:
+            memory["gpu-headroom-mib"] = cfg.memory_reserves.min_vram_free_mib
+    if "host-headroom-mib" not in memory and cfg.memory_reserves.min_ram_free_mib > 0:
+        memory["host-headroom-mib"] = cfg.memory_reserves.min_ram_free_mib
+    if "host-mib" not in memory:
+        eff_ram = cfg.memory_reserves.effective_container_ram_mib(cfg.hardware.ram_mib)
+        if eff_ram is not None:
+            memory["host-mib"] = eff_ram
 
     scheduler: dict[str, Any] = dict(rad_cfg.get("scheduler") or {})
     if "load-timeout" not in scheduler:

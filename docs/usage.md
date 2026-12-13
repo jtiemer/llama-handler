@@ -96,8 +96,11 @@ One-command engine activation for `llama-rocm` (alias `rocm`), `llama-vulkan`
 ### `create`, `start`, `stop`, `restart`, `remove`, `logs`, `update`
 
 - `create <target>`: Creates and starts the container (`--replace`, `--parallel`,
-  `--lan`, `--restart`, `--models-max`, `--memory-margin`, `--gpu`, `--seccomp`,
-  `--extra`, `--force`, `--force-render`).
+  `--lan`, `--restart`, `--models-max`, `--memory-margin`, `--max-ram-gb`,
+  `--gpu`, `--seccomp`, `--extra`, `--force`, `--force-render`).
+  On discrete GPUs, `--memory-margin` defaults to `hardware.min_vram_free_mib`
+  (2048 MiB; pass `0` to disable), and container RAM is capped via `--memory`
+  according to `hardware.min_ram_free_mib` / `hardware.max_llm_ram_mib`.
 - `start <target>`: Starts an existing container (auto-creates unless `--no-create`),
   stopping idle sibling containers first.
 - `stop <target>` / `restart <target>`: Idle-checked (`--force` overrides).
@@ -149,11 +152,20 @@ on `--host:--port` (falling back to any running container's published port).
   `/admin/max-in-flight` (or per-model). On llama.cpp, re-renders `presets.ini`
   with `parallel = N` and reloads presets.
 
-### `config init|render|scan|show`
+### `config init|memory|render|scan|show`
 
-- `config init [--force]`: Writes the bundled skeleton to `models-config.yaml`.
+- `config init [--force] [--non-interactive] [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]`:
+  Writes `models-config.yaml` and (on an interactive TTY) prompts for desktop
+  VRAM headroom (default 2 GiB), host RAM reserve for OS/apps (default 16 GiB),
+  and max LLM container RAM (default 32 GiB; `0` = unlimited). On first
+  interactive invocation of `use`/`create`/`start`/`config render|show`, this
+  setup also runs automatically once if the memory reserve keys are missing.
+- `config memory [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]`:
+  Reconfigure desktop VRAM and system RAM reserves/caps in `models-config.yaml`
+  (preserving comments).
 - `config render [--engine all|llama|radiance] [--parallel N] [--force]`:
-  Renders Jinja2 templates on demand.
+  Renders Jinja2 templates on demand (applies `fit-target` in `presets.ini` and
+  `gpu-headroom-mib` / `host-headroom-mib` / `host-mib` in `radiance.yaml`).
 - `config scan [--json]`: Scans the HF cache directory.
 - `config show`: Prints resolved paths, hardware profile, parallelism, and
   configured models.
