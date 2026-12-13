@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,12 +80,15 @@ def wait_for_server(
     port: int,
     timeout: float = 30.0,
     api_key: str | None = None,
+    is_alive: Callable[[], bool] | None = None,
 ) -> bool:
-    """Poll `/health` until the server answers or `timeout` elapses."""
+    """Poll `/health` until the server answers, the container exits, or `timeout` elapses."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if try_api(host, port, "GET", "/health", timeout=2.0, quiet=True, api_key=api_key) is not None:
             return True
+        if is_alive is not None and not is_alive():
+            return False
         time.sleep(1.0)
     return False
 

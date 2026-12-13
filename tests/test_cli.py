@@ -132,3 +132,49 @@ def test_invalid_port_env_cli_clean_error():
     assert res.returncode == 1
     assert "error: invalid LLAMA_HANDLER_PORT: 'abc'" in res.stderr
     assert "Traceback" not in res.stderr
+
+
+def test_wait_healthy_or_die_fails_fast_when_container_exits(monkeypatch, capsys):
+    import time
+
+    from llama_handler import engines
+
+    dumped: list[str] = []
+    monkeypatch.setattr(engines, "try_api", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "container_info", lambda name: {"State": {"Running": False}})
+    monkeypatch.setattr(cli, "print_container_logs", lambda name, tail=30: dumped.append(name))
+
+    t0 = time.monotonic()
+    with pytest.raises(SystemExit) as exc:
+        cli._wait_healthy_or_die("llama-vulkan", "127.0.0.1", 8080, timeout=30.0)
+    elapsed = time.monotonic() - t0
+
+    assert exc.value.code == 1
+    assert elapsed < 2.0
+    assert dumped == ["llama-vulkan"]
+    assert "exited before becoming healthy" in capsys.readouterr().err
+
+
+def test_cmd_restart_health_gates_published_port(monkeypatch):
+    probed: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(cli, "get_runtime", lambda: "podman")
+    monkeypatch.setattr(
+        cli,
+        "container_info",
+        lambda name: {
+            "State": {"Running": False},
+            "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "9090"}]}},
+        },
+    )
+    monkeypatch.setattr(cli, "_prepare_target_config", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(cli, "run_cmd", lambda cmd, **kw: None)
+    monkeypatch.setattr(
+        cli,
+        "_wait_healthy_or_die",
+        lambda name, host, port, timeout=30.0: probed.append((name, host, port)),
+    )
+
+    parser = build_parser()
+    args = parser.parse_args(["restart", "llama-rocm"])
+    cli.cmd_restart(args)
+    assert probed == [("llama-rocm", "127.0.0.1", 9090)]
