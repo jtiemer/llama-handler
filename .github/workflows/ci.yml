@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Repository uses SHA-256 Git object format; ensure `git init` matches remote.
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   secrets:
     name: Secret scan (gitleaks)
@@ -61,15 +65,15 @@ jobs:
     container:
       image: archlinux:base-devel
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Install Arch build & audit dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git namcap python python-yaml python-jinja python-build \
+            git namcap podman python python-yaml python-jinja python-build \
             python-installer python-wheel python-hatchling python-pytest
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Build, test & audit Arch package with makepkg + namcap
         run: |
@@ -77,6 +81,7 @@ jobs:
           chown -R builder:builder "$GITHUB_WORKSPACE"
           su - builder -c "
             set -euo pipefail
+            export GIT_DEFAULT_HASH=sha256
             mkdir -p /tmp/aur-build
             cp '$GITHUB_WORKSPACE/packaging/aur/PKGBUILD' /tmp/aur-build/PKGBUILD
             sed -i \"s|git+https://github.com/jtiemer/llama-handler.git#branch=main|git+file://$GITHUB_WORKSPACE|\" /tmp/aur-build/PKGBUILD

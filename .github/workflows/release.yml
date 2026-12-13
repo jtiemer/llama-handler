@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # Repository uses SHA-256 Git object format; ensure `git init` matches remote.
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   build-python:
     name: Build Python wheel & source tarball
@@ -53,15 +57,15 @@ jobs:
     container:
       image: archlinux:base-devel
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Install Arch build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git python python-yaml python-jinja python-build \
+            git podman python python-yaml python-jinja python-build \
             python-installer python-wheel python-hatchling python-pytest
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Build .pkg.tar.zst with makepkg
         env:
@@ -73,6 +77,7 @@ jobs:
           chown builder:builder "$GITHUB_WORKSPACE/arch-dist"
           su - builder -c "
             set -euo pipefail
+            export GIT_DEFAULT_HASH=sha256
             mkdir -p /tmp/aur-release
             cp '$GITHUB_WORKSPACE/packaging/aur/PKGBUILD' /tmp/aur-release/PKGBUILD
             sed -i 's/^pkgname=llama-handler-git/pkgname=llama-handler/' /tmp/aur-release/PKGBUILD
