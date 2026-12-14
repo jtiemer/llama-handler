@@ -21,6 +21,7 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 | **P1** | **#71** CLI overhaul (`--help`, completion, manpage, `lha`) | CLI & UX | Sets the canonical `<action> <engine> [model]` grammar & hardware flags before adding more engines |
 | **P1** | **#66** Paiton engine support (LLMs, media servers, jobs) | Engines | Immediate R9700 throughput unlock (Qwen4-35B-A3B) + vLLM `/metrics` & per-model container switching |
 | **P1** | Live benchmark sweeps (`p4` / `p6`) | Benchmarks | Evaluate `llama.cpp`, `Radiance`, and `Paiton` on `code` + arXiv `text` benchmarks |
+| **P2** | **#73** Cross-platform dependency checker & installer (`check`/`install requirements`) | CLI & Ops | Ensures per-command preflight checks & version-compatible installs across Linux/WSL2/macOS before adding media engines |
 | **P2** | **#68** Image generation (`FLUX.2 klein 4B`, `sd-vulkan`/`sd-rocm`) | Media Engines | Smallest footprint (~2–3 GB C++ `sd-server`), near-Paiton speed, unlocks GGUF image & Wan/LTX video |
 | **P2** | **#69** Video + audio generation (`MiniMax H3`, shared ROCm) | Media Engines | Establishes one shared open-source ROCm/AITER/ComfyUI base reused across heavy media workloads |
 | **P2** | **#58** LAN / VPN authentication & TLS/HTTPS | Security | Needed before exposing multi-modality APIs beyond loopback |
@@ -33,6 +34,7 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 
 ### CLI & Developer Experience
 - [ ] **`[P1]` CLI overhaul (#71)**: clearer `<action> [engine] [model] [options]` help grammar & grouped commands, unified hardware/GPU flags, fast dynamic Bash/Zsh/Fish tab-completion (engine-filtered models & live-probed host hardware), `llama-handler(1)` manpage, collision-safe `lha` alias, typo suggestions, `--dry-run`, and `--json` output.
+- [ ] **`[P2]` Cross-platform dependency checker & installer (#73)**: standalone `$SYSTEM`-aware (`WSL2`, `debian`, `ubuntu`, `redhat`, `fedora`, `opensuse`, `arch`, `omarchy`, `cachyos`, `macos`) dependency script with version compatibility checks, native-repo primary + fallback (`uv tool`/`curl` lowest) install sources, `llama-handler check requirements` / `install requirements` commands, and per-command preflight checks offering guided section installation.
 
 ### Engines & Media Modalities
 - [ ] **`[P1]` Paiton engine support (#66)**: add `paiton` target (Podman + Docker) using prebuilt per-model GHCR images (assumed present locally; no image building/inlining), supporting vLLM OpenAI LLMs/VLMs (`kind: llm`), media HTTP/Web UI servers (`kind: server`), and one-shot GPU-exclusive CLI jobs (`kind: job`), unified weight/cache storage under `paths.hf_cache`, vLLM `/metrics` idle checks, and consolidated Parquet metrics + benchmark harness integration.
