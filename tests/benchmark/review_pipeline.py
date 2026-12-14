@@ -188,7 +188,7 @@ $endfor$
   {\LARGE\bfseries $if(title)$$title$$else$Critical Literature Review$endif$\par}
   \vspace{0.6em}
   \rule{\linewidth}{0.6pt}\\[1.1em]
-  {\large\scshape\bfseries $if(author)$$author$$else$Donald DUCK$endif$}\\[0.3em]
+  {\large\bfseries $if(author)$$author$$else$Donald DUCK$endif$}\\[0.3em]
   {\normalsize\itshape $if(affiliation)$$affiliation$$else$McDuck University, Duckburg$endif$}\\[0.45em]
   {\small\color{arxivmuted} $if(date)$$date$$else$\today$endif$}
 \end{center}
@@ -404,20 +404,34 @@ function Para(el)
   return nil
 end
 
-function Cite(el)
-  if #el.citations == 1 then
-    local cid = el.citations[1].id
-    if cid:match("^fig%-") then
-      return pandoc.RawInline("latex", "Figure~\\ref{" .. cid .. "}")
-    elseif cid:match("^tbl%-") then
-      return pandoc.RawInline("latex", "Table~\\ref{" .. cid .. "}")
-    elseif cid:match("^eq%-") then
-      return pandoc.RawInline("latex", "Equation~\\eqref{" .. cid .. "}")
-    elseif cid:match("^lst%-") then
-      return pandoc.RawInline("latex", "Listing~\\ref{" .. cid .. "}")
-    end
+local function xref_inline(cid)
+  if cid:match("^fig%-") then
+    return pandoc.RawInline("latex", "Figure~\\ref{" .. cid .. "}")
+  elseif cid:match("^tbl%-") then
+    return pandoc.RawInline("latex", "Table~\\ref{" .. cid .. "}")
+  elseif cid:match("^eq%-") then
+    return pandoc.RawInline("latex", "Equation~\\eqref{" .. cid .. "}")
+  elseif cid:match("^lst%-") then
+    return pandoc.RawInline("latex", "Listing~\\ref{" .. cid .. "}")
   end
   return nil
+end
+
+function Cite(el)
+  if #el.citations == 0 then return nil end
+  local first_xref = xref_inline(el.citations[1].id)
+  if not first_xref then return nil end
+  if #el.citations == 1 then
+    return first_xref
+  end
+  -- Pandoc merges `@eq-foo [@bar; @baz]` into one Cite element; split cleanly.
+  local rest = {}
+  for i = 2, #el.citations do
+    local c = el.citations[i]
+    c.mode = pandoc.NormalCitation
+    table.insert(rest, c)
+  end
+  return { first_xref, pandoc.Space(), pandoc.Cite({}, rest) }
 end
 """
 
