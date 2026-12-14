@@ -12,6 +12,9 @@ Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware
 
 ## Up Next
 
+### Engines & Runtimes
+- [ ] **Paiton engine support (#66)**: add `paiton` target (Podman + Docker) using prebuilt per-model GHCR images (assumed present locally; no image building/inlining), supporting vLLM OpenAI LLMs/VLMs (`kind: llm`), media HTTP/Web UI servers (`kind: server`), and one-shot GPU-exclusive CLI jobs (`kind: job`), unified weight/cache storage under `paths.hf_cache`, vLLM `/metrics` idle checks, and consolidated Parquet metrics + benchmark harness integration.
+
 ### Benchmark Harness & Evaluation
 - [ ] **Live benchmark sweeps (`p4` / `p6`)**: complete full `code` (RDFLib) + `text` (Stiglitz) live runs across Radiance and llama.cpp and compare throughput, latency, context growth, and referee scores.
 - [ ] **Transcript size compaction**: filter or compact streaming `message_update` / `tool_execution_update` deltas in `transcript.jsonl` (currently reaches ~700 MB on hour-long runs) while keeping full `tool_execution_end` / `message_end` handoff fidelity.
