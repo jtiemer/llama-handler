@@ -12,26 +12,51 @@ Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware
 
 ## Up Next
 
-### Engines & Runtimes
-- [ ] **Paiton engine support (#66)**: add `paiton` target (Podman + Docker) using prebuilt per-model GHCR images (assumed present locally; no image building/inlining), supporting vLLM OpenAI LLMs/VLMs (`kind: llm`), media HTTP/Web UI servers (`kind: server`), and one-shot GPU-exclusive CLI jobs (`kind: job`), unified weight/cache storage under `paths.hf_cache`, vLLM `/metrics` idle checks, and consolidated Parquet metrics + benchmark harness integration.
+Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → **`P3`** medium → **`P4`** later/stabilization.
+
+### Priority Summary
+
+| Priority | Item | Area | Rationale |
+| --- | --- | --- | --- |
+| **P1** | **#71** CLI overhaul (`--help`, completion, manpage, `lha`) | CLI & UX | Sets the canonical `<action> <engine> [model]` grammar & hardware flags before adding more engines |
+| **P1** | **#66** Paiton engine support (LLMs, media servers, jobs) | Engines | Immediate R9700 throughput unlock (Qwen4-35B-A3B) + vLLM `/metrics` & per-model container switching |
+| **P1** | Live benchmark sweeps (`p4` / `p6`) | Benchmarks | Evaluate `llama.cpp`, `Radiance`, and `Paiton` on `code` + arXiv `text` benchmarks |
+| **P2** | **#68** Image generation (`FLUX.2 klein 4B`, `sd-vulkan`/`sd-rocm`) | Media Engines | Smallest footprint (~2–3 GB C++ `sd-server`), near-Paiton speed, unlocks GGUF image & Wan/LTX video |
+| **P2** | **#69** Video + audio generation (`MiniMax H3`, shared ROCm) | Media Engines | Establishes one shared open-source ROCm/AITER/ComfyUI base reused across heavy media workloads |
+| **P2** | **#58** LAN / VPN authentication & TLS/HTTPS | Security | Needed before exposing multi-modality APIs beyond loopback |
+| **P2** | Benchmark compaction, KV prefix sharing, reports & `metrics --summary` | Benchmarks & Metrics | Keeps long runs lightweight and speeds up cross-engine analysis |
+| **P3** | **#70** 3D Gaussian Splat generation (`Idol`, open ROCm) | Media Engines | Reuses the shared ROCm media base from `#69` with AITER/SageAttention + multi-worker R9700 batching |
+| **P3** | **#33** Unified web dashboard & Prometheus endpoint | Observability | Live cross-engine telemetry once LLM + media metrics schemas settle |
+| **P3** | **#41** Signed commits, Radiance spec metrics, systemd/Quadlet | Ops & Stability | Hardening and background service ergonomics |
+| **P4** | **#32** Optional local desktop GUI | UI | Built cleanly on top of `#71` (`--json`) and `#33` |
+| **P4** | `v1.0.0` stabilization | Release | Freeze CLI flags, Parquet schema, and `models-config.yaml` v1 schema |
+
+### CLI & Developer Experience
+- [ ] **`[P1]` CLI overhaul (#71)**: clearer `<action> [engine] [model] [options]` help grammar & grouped commands, unified hardware/GPU flags, fast dynamic Bash/Zsh/Fish tab-completion (engine-filtered models & live-probed host hardware), `llama-handler(1)` manpage, collision-safe `lha` alias, typo suggestions, `--dry-run`, and `--json` output.
+
+### Engines & Media Modalities
+- [ ] **`[P1]` Paiton engine support (#66)**: add `paiton` target (Podman + Docker) using prebuilt per-model GHCR images (assumed present locally; no image building/inlining), supporting vLLM OpenAI LLMs/VLMs (`kind: llm`), media HTTP/Web UI servers (`kind: server`), and one-shot GPU-exclusive CLI jobs (`kind: job`), unified weight/cache storage under `paths.hf_cache`, vLLM `/metrics` idle checks, and consolidated Parquet metrics + benchmark harness integration.
+- [ ] **`[P2]` Open-source image generation (#68)**: add lean `sd-vulkan` / `sd-rocm` targets (`stable-diffusion.cpp` `sd-server`, ~1.5–3.5 GB image, OpenAI `/v1/images/generations` + Web UI) with `FLUX.2 klein 4B` (GGUF/safetensors) as reference, plus optional shared ROCm/AITER fallback and `models-config.yaml` integration.
+- [ ] **`[P2]` Open-source video + audio generation (#69)**: add shared open-source ROCm headless ComfyUI/media target (`video-rocm` with AITER/SageAttention, pinned-RAM text-encoder offload, and persistent compile caches) with `MiniMax H3 Ref2VA` (`.mp4` video + 32 kHz stereo audio) as reference, plus `sd-server` for GGML-supported video (`Wan2.2`/`LTX`).
+- [ ] **`[P3]` Open-source 3D Gaussian Splat generation (#70)**: add warm HTTP `3d-rocm` target reusing the shared ROCm media base with `Idol` (`speridlabs/idol` → `.ply`/`.spz`) as reference, replacing generic ROCm SDPA with AITER/SageAttention + `torch.compile` + seeded MIOpen cache and supporting multi-worker/batched execution on 32 GB R9700.
 
 ### Benchmark Harness & Evaluation
-- [ ] **Live benchmark sweeps (`p4` / `p6`)**: complete full `code` (RDFLib) + `text` (Stiglitz) live runs across Radiance and llama.cpp and compare throughput, latency, context growth, and referee scores.
-- [ ] **Transcript size compaction**: filter or compact streaming `message_update` / `tool_execution_update` deltas in `transcript.jsonl` (currently reaches ~700 MB on hour-long runs) while keeping full `tool_execution_end` / `message_end` handoff fidelity.
-- [ ] **Subagent KV prefix sharing / context handoff**: optional shared static prefix or parent-session fork for parallel workers (keeping reviewers fresh-context) to maximize KV cache reuse at higher concurrency (`p6`).
-- [ ] **Benchmark comparison report**: lightweight DuckDB / Python script summarizing `<metrics-dir>/benchmark/*.parquet` + `run-summary-*.json` side-by-side across engines and config sets.
+- [ ] **`[P1]` Live benchmark sweeps (`p4` / `p6`)**: complete full `code` (RDFLib) + arXiv `text` (Stiglitz) live runs across `llama.cpp`, `Radiance`, and `Paiton` and compare throughput, latency, context growth, and referee scores.
+- [ ] **`[P2]` Transcript size compaction**: filter or compact streaming `message_update` / `tool_execution_update` deltas in `transcript.jsonl` (currently reaches ~700 MB on hour-long runs) while keeping full `tool_execution_end` / `message_end` handoff fidelity.
+- [ ] **`[P2]` Subagent KV prefix sharing / context handoff**: optional shared static prefix or parent-session fork for parallel workers (keeping reviewers fresh-context) to maximize KV cache reuse at higher concurrency (`p6`).
+- [ ] **`[P2]` Benchmark comparison report**: lightweight DuckDB / Python script summarizing `<metrics-dir>/benchmark/*.parquet` + `run-summary-*.json` side-by-side across engines and config sets.
 
 ### Metrics, Dashboard & UI
-- [ ] **Unified web dashboard & Prometheus endpoint (#33)**: live inference dashboard and Prometheus metrics exporter (evaluate container inlining vs. sidecar/host exporter).
-- [ ] **Optional local desktop GUI (#32)**: lightweight desktop GUI frontend on top of `llama-handler`.
-- [ ] **Quick CLI metrics summary**: optional `llama-handler metrics --summary` table (decode/prefill tok/s, TTFT, solo vs parallel, error rate) without writing custom SQL.
-- [ ] **Radiance per-request speculative metrics**: populate `draft_tokens_generated` / `draft_tokens_accepted` once exposed per request in Radiance logs or `/metrics`.
+- [ ] **`[P2]` Quick CLI metrics summary**: optional `llama-handler metrics --summary` table (decode/prefill tok/s, TTFT, solo vs parallel, error rate) without writing custom SQL.
+- [ ] **`[P3]` Unified web dashboard & Prometheus endpoint (#33)**: live inference dashboard and Prometheus metrics exporter (evaluate container inlining vs. sidecar/host exporter).
+- [ ] **`[P3]` Radiance per-request speculative metrics**: populate `draft_tokens_generated` / `draft_tokens_accepted` once exposed per request in Radiance logs or `/metrics`.
+- [ ] **`[P4]` Optional local desktop GUI (#32)**: lightweight desktop GUI frontend on top of `llama-handler`.
 
 ### Security, Operations & Stability
-- [ ] **LAN & remote/VPN authentication and TLS/HTTPS (#58)**: proper auth and TLS termination for non-loopback inference access.
-- [ ] **Signed commits on `main` (#41)**: enforce SSH/GPG commit signing on `main` once local signing is configured.
-- [ ] **systemd / Quadlet user units**: optional unit generation for rootless podman auto-start on boot.
-- [ ] **`v1.0.0` stabilization**: freeze CLI flag names, Parquet schema, and `models-config.yaml` v1 schema once live benchmark feedback is folded in.
+- [ ] **`[P2]` LAN & remote/VPN authentication and TLS/HTTPS (#58)**: proper auth and TLS termination for non-loopback inference access.
+- [ ] **`[P3]` Signed commits on `main` (#41)**: enforce SSH/GPG commit signing on `main` once local signing is configured.
+- [ ] **`[P3]` systemd / Quadlet user units**: optional unit generation for rootless podman auto-start on boot.
+- [ ] **`[P4]` `v1.0.0` stabilization**: freeze CLI flag names, Parquet schema, and `models-config.yaml` v1 schema once `#71`, `#66`, media targets, and live benchmark feedback are folded in.
 
 ## Shipped Milestones
 
