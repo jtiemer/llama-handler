@@ -13,16 +13,21 @@ Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware
 ## Up Next
 
 ### Benchmark Harness & Evaluation
+- [ ] **arXiv working-paper `text` benchmark (#63)**: standard arXiv-style LaTeX template (`Donald DUCK`, `McDuck University, Duckburg`, current date, domain-matched arXiv category), abstract + standard academic paper structure, and real literature research with citations validated against scholarly databases (OpenAlex / Crossref / Semantic Scholar / Google Scholar; downloadable primary papers preferred, second-order citations acceptable).
 - [ ] **Live benchmark sweeps (`p4` / `p6`)**: complete full `code` (RDFLib) + `text` (Stiglitz) live runs across Radiance and llama.cpp and compare throughput, latency, context growth, and referee scores.
 - [ ] **Transcript size compaction**: filter or compact streaming `message_update` / `tool_execution_update` deltas in `transcript.jsonl` (currently reaches ~700 MB on hour-long runs) while keeping full `tool_execution_end` / `message_end` handoff fidelity.
 - [ ] **Subagent KV prefix sharing / context handoff**: optional shared static prefix or parent-session fork for parallel workers (keeping reviewers fresh-context) to maximize KV cache reuse at higher concurrency (`p6`).
 - [ ] **Benchmark comparison report**: lightweight DuckDB / Python script summarizing `<metrics-dir>/benchmark/*.parquet` + `run-summary-*.json` side-by-side across engines and config sets.
 
-### Metrics & Observability
+### Metrics, Dashboard & UI
+- [ ] **Unified web dashboard & Prometheus endpoint (#33)**: live inference dashboard and Prometheus metrics exporter (evaluate container inlining vs. sidecar/host exporter).
+- [ ] **Optional local desktop GUI (#32)**: lightweight desktop GUI frontend on top of `llama-handler`.
 - [ ] **Quick CLI metrics summary**: optional `llama-handler metrics --summary` table (decode/prefill tok/s, TTFT, solo vs parallel, error rate) without writing custom SQL.
 - [ ] **Radiance per-request speculative metrics**: populate `draft_tokens_generated` / `draft_tokens_accepted` once exposed per request in Radiance logs or `/metrics`.
 
-### Operations & Stability
+### Security, Operations & Stability
+- [ ] **LAN & remote/VPN authentication and TLS/HTTPS (#58)**: proper auth and TLS termination for non-loopback inference access.
+- [ ] **Signed commits on `main` (#41)**: enforce SSH/GPG commit signing on `main` once local signing is configured.
 - [ ] **systemd / Quadlet user units**: optional unit generation for rootless podman auto-start on boot.
 - [ ] **`v1.0.0` stabilization**: freeze CLI flag names, Parquet schema, and `models-config.yaml` v1 schema once live benchmark feedback is folded in.
 
