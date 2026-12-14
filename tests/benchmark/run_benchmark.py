@@ -61,9 +61,19 @@ STATUS_DONE_RE = re.compile(r"^Status:\s*done\s*$", re.MULTILINE)
 _STAMP_DIR_RE = re.compile(r"^\d{8}T\d{6}Z$")
 _VERDICT_RE = re.compile(r"\bVERDICT:\s*(APPROVED|REWORK)\b", re.IGNORECASE)
 _STATUS_REPORT_RE = re.compile(r"\bSTATUS:\s*(DONE|BLOCKED)\b", re.IGNORECASE)
-_IMPORTANT_FILES = frozenset({"TASKS.md", "BENCHMARK_SUMMARY.md", "main.md", "review.pdf", "AGENTS.md"})
-_IMPORTANT_DIRS = ("handoff/", "chapters/", "pipeline/")
-_WATCHED_MTIME_FILES = ("TASKS.md", "BENCHMARK_SUMMARY.md", "main.md", "review.pdf")
+_IMPORTANT_FILES = frozenset(
+    {"TASKS.md", "BENCHMARK_SUMMARY.md", "main.md", "main.qmd", "references.bib", "review.pdf", "AGENTS.md"}
+)
+_IMPORTANT_DIRS = ("handoff/", "chapters/", "figures/", "bib/", "pipeline/")
+_WATCHED_MTIME_FILES = (
+    "TASKS.md",
+    "BENCHMARK_SUMMARY.md",
+    "main.md",
+    "main.qmd",
+    "references.bib",
+    "review.pdf",
+)
+_BIB_ENTRY_RE = re.compile(r"(?m)^@\w+\s*\{")
 
 
 def _strip_fenced_blocks(text: str) -> str:
@@ -565,6 +575,8 @@ def probe_workspace(test: str, repo: Path) -> dict[str, Any]:
         "branches": 0,
         "handoffs": 0,
         "chapters": 0,
+        "bib_entries": 0,
+        "figures": 0,
         "pdf_ok": False,
         "summary_ok": False,
     }
@@ -612,7 +624,19 @@ def probe_workspace(test: str, repo: Path) -> dict[str, Any]:
     if test == "text":
         chapters_dir = repo / "chapters"
         if chapters_dir.is_dir():
-            state["chapters"] = sum(1 for _ in chapters_dir.glob("*.md"))
+            state["chapters"] = sum(
+                1 for p in chapters_dir.iterdir() if p.is_file() and p.suffix.lower() in {".md", ".qmd"}
+            )
+        ref_bib = repo / "references.bib"
+        if ref_bib.is_file():
+            try:
+                bib_txt = ref_bib.read_text(encoding="utf-8", errors="replace")
+                state["bib_entries"] = len(_BIB_ENTRY_RE.findall(bib_txt))
+            except OSError:
+                pass
+        fig_dir = repo / "figures"
+        if fig_dir.is_dir():
+            state["figures"] = sum(1 for _ in fig_dir.glob("*.dot"))
         pdf = repo / "review.pdf"
         state["pdf_ok"] = _is_valid_pdf(pdf)
     summary = repo / "BENCHMARK_SUMMARY.md"
@@ -731,8 +755,10 @@ def _write_fixtures(
         )
     else:
         paper_name = Path(opts.paper).name
+        today = _utcnow().strftime("%Y-%m-%d")
         (repo / "AGENTS.md").write_text(
-            prompts.agents_md_review(cs, paper_name, worktree_root=worktree_root), encoding="utf-8"
+            prompts.agents_md_review(cs, paper_name, worktree_root=worktree_root, date_str=today),
+            encoding="utf-8",
         )
         (repo / "TASKS.md").write_text(prompts.tasks_md_stub_text(cs, paper_name), encoding="utf-8")
 
@@ -847,11 +873,17 @@ def setup_text_workspace(opts: BenchmarkOptions, ws: Path, cs: ConfigSet) -> tup
     else:
         warnings.append(f"paper not found at {paper_src}: text test will lack source material")
 
-    review_pipeline.write_starter_files(repo)
+    _exclude_git_path(repo, "pipeline/.build/")
+    today = _utcnow().strftime("%Y-%m-%d")
+    review_pipeline.write_starter_files(repo, paper_name=Path(opts.paper).name, date_str=today)
     _write_fixtures("text", repo, cs, opts, worktree_root=str(ws / "wt"))
     _git_checked(["add", "-A"], repo, "stage scaffolding")
     _git_checked(
-        ["commit", "-m", "benchmark scaffolding: paper, AGENTS.md, TASKS.md, handoff template, pipeline"],
+        [
+            "commit",
+            "-m",
+            "benchmark scaffolding: paper, AGENTS.md, TASKS.md, handoff template, arXiv pipeline",
+        ],
         repo,
         "commit scaffolding",
     )
@@ -971,6 +1003,7 @@ def run_one_test(
             model_id=model_id,
             stub_pi_path=stub_path,
             session_file=session_file,
+            offline=(test == "code" or opts.offline),
         )
         env = pi_runner.pi_env(agent_dir, cs)
         env["BENCH_TEST"] = test
@@ -1376,6 +1409,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --resume, keep the existing workspace/git state but start a fresh pi session",
     )
+    p.add_argument(
+        "--vision",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="enable/disable multimodal image input in pi models.json (default: auto-detect from engine)",
+    )
+    p.add_argument(
+        "--offline",
+        action="store_true",
+        help="pass --offline to pi even for the text benchmark (disables online literature research)",
+    )
     p.add_argument("--quiet", action="store_true", help="suppress per-event progress output")
     return p
 
@@ -1420,6 +1464,10 @@ def _apply_cli(opts: BenchmarkOptions, args: argparse.Namespace) -> BenchmarkOpt
     opts.skip_referee = args.skip_referee
     opts.clean_workspace = args.clean
     opts.keep_workspace = args.keep_workspace
+    if args.vision is not None:
+        opts.vision = args.vision
+    if args.offline:
+        opts.offline = True
     opts.resume_fresh_session = args.resume_fresh_session
     opts.quiet = args.quiet
 
@@ -1499,6 +1547,9 @@ def main(argv: list[str] | None = None) -> int:
 
     model_id = opts.model or (engine.model_id if engine else "stub-model")
     context_window = engine.context_window if engine else pi_runner.FALLBACK_CONTEXT_WINDOW
+    supports_vision = (
+        opts.vision if opts.vision is not None else (engine.supports_vision if engine else False)
+    )
 
     agent_dir = root / "agent-dir"
     pi_runner.setup_agent_dir(
@@ -1507,6 +1558,7 @@ def main(argv: list[str] | None = None) -> int:
         model_id=model_id,
         context_window=context_window,
         subagent_ext_src=Path(__file__).resolve().parent / "subagent_ext",
+        supports_vision=supports_vision,
     )
     session_dir = root / "sessions"
 

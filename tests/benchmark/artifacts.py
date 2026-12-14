@@ -92,26 +92,29 @@ def make_export_dir(output_dir: Path, *, test: str, timestamp: str) -> Path:
 
 
 def export_text_artifacts(workdir: Path, export_dir: Path) -> list[str]:
-    """Copy compiled PDF(s) and created markdown files into `<TIMESTAMP>-benchmark-text/`."""
+    """Copy compiled PDF(s), QMD/MD files, BibTeX files, and Graphviz figures into export_dir."""
     exported: list[str] = []
     if not workdir.is_dir():
         return exported
 
+    allowed_exts = {".pdf", ".md", ".qmd", ".bib", ".dot", ".png", ".svg"}
     for path in sorted(workdir.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(workdir)
-        # Skip .git internals and any hidden directories.
+        # Skip .git internals, hidden directories, and harness pipeline scaffolding.
         if any(part.startswith(".") for part in rel.parts):
+            continue
+        if rel.parts and rel.parts[0] == "pipeline":
             continue
         rel_posix = rel.as_posix()
         if rel_posix in _SCAFFOLD_FILES:
             continue
         ext = path.suffix.lower()
-        # Include compiled PDFs (never the input source `paper.pdf`) and all created markdowns.
+        # Never export the input source `paper.pdf`.
         if ext == ".pdf" and rel_posix == "paper.pdf":
             continue
-        if ext not in {".pdf", ".md"}:
+        if ext not in allowed_exts:
             continue
         dst = export_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -404,6 +407,7 @@ def run_referee_assessment(
         model_id=model_id,
         stub_pi_path=stub_path,
         tools=pi_runner.READ_ONLY_TOOLS,
+        offline=(test == "code" or opts.offline),
     )
     env = pi_runner.pi_env(agent_dir, cs)
     env["BENCH_TEST"] = test

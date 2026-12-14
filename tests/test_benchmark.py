@@ -614,35 +614,119 @@ def test_metrics_bench_window_validation_and_error_row_sorting(
     assert [r.request_id for r in captured] == ["req-1", "req-err", "req-2"]
 
 
-def test_preamble_tex_and_chapter_writer_tools() -> None:
-    assert "automark" in review_pipeline.PREAMBLE_TEX
-    assert review_pipeline.PREAMBLE_TEX.count(r"\pagemark") == 1
+def test_arxiv_template_biber_graphviz_and_subagent_defs() -> None:
+    tex = review_pipeline.ARXIV_TEMPLATE_TEX
+    assert "backend=biber" in tex
+    assert "Donald DUCK" in tex
+    assert "McDuck University, Duckburg" in tex
+    assert r"\captionsetup[table]{position=bottom" in tex
+    assert r"\captionsetup[figure]{position=bottom" in tex
+    assert "captionpos=b" in tex
+    assert r"\usepackage{pdflscape}" in tex
+    assert r"\usepackage{adjustbox}" in tex
+    assert r"\usepackage{flafter}" in tex
+    assert "Helvetica" in review_pipeline.GRAPHVIZ_DEFAULTS_DOT
     assert "edit" in prompts.AGENT_DEFS["chapter-writer.md"]
+    assert "annote" in prompts.AGENT_DEFS["literature-researcher.md"]
+    assert "VERDICT: REWORK" in prompts.AGENT_DEFS["figure-reviewer.md"]
 
 
-def test_export_text_artifacts_copies_pdf_and_markdowns_skips_source_and_scaffolding(tmp_path: Path) -> None:
+def test_build_py_sync_bib_and_export_text_artifacts_skips_pipeline_and_source(tmp_path: Path) -> None:
     workdir = tmp_path / "workspace"
+    review_pipeline.write_starter_files(workdir, paper_name="paper.pdf", date_str="2026-12-14")
     (workdir / "chapters").mkdir(parents=True)
     (workdir / "handoff").mkdir(parents=True)
     (workdir / ".git").mkdir(parents=True)
     (workdir / "paper.pdf").write_bytes(b"%PDF-1.4\n% source paper\n")
     (workdir / "review.pdf").write_bytes(b"%PDF-1.7\n% compiled review\n")
-    (workdir / "main.md").write_text("# Main Review\n", encoding="utf-8")
-    (workdir / "chapters" / "ch1.md").write_text("# Chapter 1\n", encoding="utf-8")
+    (workdir / "chapters" / "01-intro.qmd").write_text("# Introduction\n", encoding="utf-8")
+    (workdir / "figures" / "flow.dot").write_text("digraph G { A -> B; }\n", encoding="utf-8")
+    (workdir / "figures" / "flow.pdf").write_bytes(b"%PDF-1.5\n% fig\n")
+    (workdir / "figures" / "flow.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (workdir / "bib" / "t2-1.bib").write_text(
+        "@article{smith2020,\n  author={Smith},\n  title={Test},\n  year={2020},\n  annote={Summary.}\n}\n",
+        encoding="utf-8",
+    )
     (workdir / "TASKS.md").write_text("# TASKS\n", encoding="utf-8")
     (workdir / "BENCHMARK_SUMMARY.md").write_text("# Summary\n", encoding="utf-8")
     (workdir / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
     (workdir / "handoff" / "HANDOFF_TEMPLATE.md").write_text("# Template\n", encoding="utf-8")
     (workdir / ".git" / "ignored.md").write_text("hidden\n", encoding="utf-8")
 
+    # Test pipeline/build.py sync-bib merges bib/*.bib into references.bib cleanly.
+    sync = subprocess.run(
+        [sys.executable, str(workdir / "pipeline" / "build.py"), "sync-bib"],
+        cwd=str(workdir),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "1 unique BibTeX" in sync.stdout
+    ref_bib_text = (workdir / "references.bib").read_text(encoding="utf-8")
+    assert "@article{smith2020" in ref_bib_text and "annote={Summary.}" in ref_bib_text
+
+    # probe_workspace counts .qmd chapters, references.bib entries, and .dot figures.
+    state = run_benchmark.probe_workspace("text", workdir)
+    assert state["chapters"] == 1
+    assert state["bib_entries"] == 1
+    assert state["figures"] == 1
+    assert state["pdf_ok"] is True
+
     export_dir = artifacts.make_export_dir(tmp_path / "out", test="text", timestamp="20261213T214500Z")
     assert export_dir == tmp_path / "out" / "benchmark" / "20261213T214500Z-text"
     exported = artifacts.export_text_artifacts(workdir, export_dir)
-    assert set(exported) == {"BENCHMARK_SUMMARY.md", "TASKS.md", "chapters/ch1.md", "main.md", "review.pdf"}
+    assert {
+        "BENCHMARK_SUMMARY.md",
+        "TASKS.md",
+        "bib/t2-1.bib",
+        "chapters/01-intro.qmd",
+        "figures/flow.dot",
+        "figures/flow.pdf",
+        "figures/flow.png",
+        "main.qmd",
+        "references.bib",
+        "review.pdf",
+    }.issubset(set(exported))
     assert not (export_dir / "paper.pdf").exists()
     assert not (export_dir / "AGENTS.md").exists()
     assert not (export_dir / "handoff" / "HANDOFF_TEMPLATE.md").exists()
+    assert not (export_dir / "pipeline").exists()
     assert (export_dir / "review.pdf").read_bytes().startswith(b"%PDF-1.7")
+
+
+def test_vision_modality_and_offline_flag_wiring(tmp_path: Path) -> None:
+    ext_src = Path(__file__).resolve().parent / "benchmark" / "subagent_ext"
+    agent_dir = tmp_path / "agent-vision"
+    pi_runner.setup_agent_dir(
+        agent_dir,
+        base_url="http://127.0.0.1:8080",
+        model_id="qwen-vl",
+        context_window=131_072,
+        subagent_ext_src=ext_src,
+        supports_vision=True,
+    )
+    models = json.loads((agent_dir / "models.json").read_text(encoding="utf-8"))
+    assert models["providers"]["bench"]["models"][0]["input"] == ["text", "image"]
+
+    opts = config.BenchmarkOptions(pi_bin="pi")
+    online_cmd = pi_runner.build_pi_cmd(
+        opts,
+        agent_dir=agent_dir,
+        session_dir=tmp_path / "sessions",
+        run_name="bench-text-p4",
+        model_id="qwen-vl",
+        offline=False,
+    )
+    offline_cmd = pi_runner.build_pi_cmd(
+        opts,
+        agent_dir=agent_dir,
+        session_dir=tmp_path / "sessions",
+        run_name="bench-code-p4",
+        model_id="qwen-vl",
+        offline=True,
+    )
+    assert "--offline" not in online_cmd
+    assert "--offline" in offline_cmd
 
 
 def test_export_code_artifacts_extracts_handoffs_and_raw_assessments(tmp_path: Path) -> None:

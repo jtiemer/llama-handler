@@ -8,6 +8,19 @@ config schema evolve; `1.0.0` once declared stable).
 
 ## [Unreleased]
 
+### Added
+- **arXiv working-paper `text` benchmark (#63)**: upgraded `tests/benchmark/` with a standard
+  arXiv-style LaTeX template (`pipeline/arxiv.tex`, author `Donald DUCK`, `McDuck University,
+  Duckburg`, current date, domain-matched arXiv category) using UTF-8 `biblatex` + `biber` and
+  Quarto (`main.qmd` `{{< include >}}` chapters) with automatic Pandoc + LuaLaTeX + Biber fallback;
+  supports numbered/captioned tables (captions below, auto-scaled + `::: {.landscape}`), code
+  listings, equations, and directly authored Graphviz `.dot` diagrams compiled with seeded academic
+  styling (`pipeline/build.py diagrams`/`sync-bib`/`pdf`). Added `literature-researcher` (`bib/*.bib`
+  with `annote` summaries feeding `references.bib` + `TASKS.md` connection notes), compulsory
+  `figure-reviewer` visual review loop for Graphviz diagrams, multimodal vision detection /
+  `--vision` (`"input": ["text", "image"]`), and online scholarly lookup for `text` (`--offline`
+  override).
+
 ## [0.2.1] - 2026-12-14
 
 ### Added

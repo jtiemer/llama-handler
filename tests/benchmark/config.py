@@ -88,6 +88,8 @@ class BenchmarkOptions:
     pdf_selftest: bool = False
     clean_workspace: bool = False
     keep_workspace: bool = False  # never delete and never prompt on success
+    vision: bool | None = None  # None -> auto-detect from engine; True/False overrides models.json input
+    offline: bool = False  # force --offline even for text benchmark (disables online literature lookup)
     resume: str | None = None  # run dir path or "latest" to resume an interrupted run
     resume_fresh_session: bool = False  # resume workspace with a fresh pi session
     python_version: str = "3.14"
@@ -119,4 +121,8 @@ class BenchmarkOptions:
             opts.test_cmd = os.environ["BENCH_TEST_CMD"]
         if os.environ.get("BENCH_RESUME"):
             opts.resume = os.environ["BENCH_RESUME"]
+        if os.environ.get("BENCH_VISION"):
+            opts.vision = os.environ["BENCH_VISION"].strip().lower() in ("1", "true", "yes")
+        if os.environ.get("BENCH_OFFLINE"):
+            opts.offline = os.environ["BENCH_OFFLINE"].strip().lower() in ("1", "true", "yes")
         return opts

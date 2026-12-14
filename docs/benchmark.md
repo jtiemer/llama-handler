@@ -14,18 +14,18 @@ For each configured **config set** (currently `p4`: max 4 concurrent subagents, 
    - Dispatches parallel `worker` subagents (capped at config parallelism), each in its own git worktree with a completed handoff document (`handoff/HANDOFF_TEMPLATE.md`).
    - Runs a fresh-context adversarial `reviewer` subagent on every task result (`APPROVED` / `REWORK`, up to 3 rework attempts before marking `(BLOCKED)`).
    - Merges approved work into `bench/integration`, keeping the test suite green after every merge, and writes `BENCHMARK_SUMMARY.md`.
-2. **`text` — Academic paper review & PDF build** (paper-agnostic; default path: `tests/benchmark/stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf`, untracked via `.gitignore`).
-   - Extracts `paper.txt` via `pdftotext`, plans a critical review + ≥4 distinct chapters in `TASKS.md`.
-   - Dispatches parallel `chapter-writer` subagents in isolated git worktrees, then adversarial `chapter-reviewer` subagents per chapter.
-   - Merges approved chapters into `bench/integration`, runs parallel `style-editor` consistency passes plus a final serial flow pass.
-   - Assembles `main.md` and builds `review.pdf` through the pinned `pandoc` → `lualatex` → KOMA-Script (`scrartcl`) pipeline with seeded `pipeline/preamble.tex`.
+2. **`text` — arXiv working-paper review & PDF build** (paper-agnostic; default path: `tests/benchmark/stiglitz-rethinking-macro-what-failed-and-how-to-fix-it.pdf`, untracked via `.gitignore`).
+   - Extracts `paper.txt` via `pdftotext`, selects the paper's arXiv category, and plans a multi-phase dependency graph in `TASKS.md` (fixed persona: `Donald DUCK`, `McDuck University, Duckburg`, current date).
+   - Dispatches parallel `literature-researcher` subagents querying scholarly databases (OpenAlex, Crossref, Semantic Scholar, arXiv API, Google Scholar) to write validated UTF-8 BibLaTeX fragments (`bib/*.bib` with `annote` source summaries) → merged via `python3 pipeline/build.py sync-bib` into `references.bib` + paper-connection notes on chapter tasks in `TASKS.md`.
+   - Dispatches parallel `chapter-writer` subagents drafting `chapters/*.qmd` (Abstract + standard academic structure, BibTeX `[@key]` citations, numbered tables with captions below + landscape/scaled wide tables, equations, code blocks/listings, and styled Graphviz `figures/*.dot` diagrams), followed by adversarial `chapter-reviewer` reviews AND a **compulsory visual Graphviz review loop** (`figure-reviewer` inspecting compiled `figures/*.pdf`/`*.png` + layout metrics).
+   - Merges approved work, runs parallel `style-editor` passes + serial flow pass, stitches `main.qmd` (`{{< include chapters/... >}}`), and compiles `review.pdf` via `python3 pipeline/build.py pdf` (Quarto → LuaLaTeX + `biblatex`/`biber`, or Pandoc + LuaLaTeX + Biber fallback using the identical seeded `pipeline/arxiv.tex` template).
 
 ## Prerequisites
 
 - **Live inference server** on `http://127.0.0.1:8080` (or `--base-url`), e.g. `llama-handler use radiance` (supports `RADIANCE_API_KEY` when auth is enabled).
 - **`pi`** (`earendil-works/pi`) on `PATH` (or `--pi-bin` / `PI_BIN`) for live runs. Plumbing/smoke runs use `--stub-pi` and require no `pi` binary or running model.
 - **`git`** and **`uv`** (for `code` Python `.venv` creation).
-- **PDF toolchain** (for `text`): `pandoc`, `lualatex`, KOMA-Script `scrartcl.cls` + `kpsewhich` (Arch: `pacman -S pandoc texlive-core`), and `pdftotext`/`pdfinfo` (`poppler`).
+- **arXiv PDF & diagram toolchain** (for `text`): `lualatex`, `biber` + `biblatex` (`texlive-core`, `texlive-bibtexextra`, `texlive-latexrecommended`, `texlive-latexextra`, `biber`), `dot` (`graphviz`), `pdftotext`/`pdfinfo`/`pdftoppm` (`poppler`), plus **`quarto`** (preferred) or **`pandoc`** (automatic fallback using the identical `pipeline/arxiv.tex` template).
 - **`pyarrow`** (optional extra `.[metrics]`) for windowed Parquet metrics collection.
 - **Paper PDF** (for `text`): place the PDF at the default path or pass `--paper /path/to/paper.pdf` (PDFs are excluded by `.gitignore` and never committed).
 
@@ -90,7 +90,9 @@ Fast offline unit tests in [`tests/test_benchmark.py`](../tests/test_benchmark.p
 | `--skip-metrics` | — | off | Skip windowed Parquet metrics collection |
 | `--skip-referee` | — | off | Skip the post-run fresh-context referee assessment |
 | `--metrics-selftest` | — | off | Collect a bounded last-hour metrics window and exit |
-| `--pdf-selftest` | — | off | Run minimal KOMA-Script PDF build and exit |
+| `--pdf-selftest` | — | off | Run minimal arXiv PDF + `biblatex`/`biber` + Graphviz build and exit |
+| `--vision` / `--no-vision` | `BENCH_VISION` | *(auto-detect)* | Enable/disable `"image"` modality in `models.json` for visual Graphviz diagram inspection |
+| `--offline` | `BENCH_OFFLINE` | off (`text`) / on (`code`) | Force `--offline` even on the `text` benchmark (disables online scholarly lookup) |
 | `--clean` | — | off | Delete run workspace automatically after finishing (exported artifacts & summary kept) |
 | `--keep-workspace` / `--no-clean` | — | off | Keep run workspace without prompting for cleanup on success |
 | `--resume PATH\|latest` | `BENCH_RESUME` | *(off)* | Resume an interrupted run directory (or `latest` under `--workspace-root`): skips completed tests, preserves workspaces/worktrees, repairs and continues the `pi` session |
@@ -108,12 +110,12 @@ Additional env vars:
 | File | Responsibility |
 |---|---|
 | [`config.py`](../tests/benchmark/config.py) | `ConfigSet`, `CONFIG_SETS`, `BenchmarkOptions.from_env()`, `repo_name_from_url()` |
-| [`prompts.py`](../tests/benchmark/prompts.py) | `AGENTS.md` (code & review), `TASKS.md` stubs, `HANDOFF_TEMPLATE`, `AGENT_DEFS` (`worker`, `reviewer`, `chapter-writer`, `chapter-reviewer`, `style-editor`), turn-phase prompts |
+| [`prompts.py`](../tests/benchmark/prompts.py) | `AGENTS.md` (code & arXiv review), `TASKS.md` stubs, `HANDOFF_TEMPLATE`, `AGENT_DEFS` (`worker`, `reviewer`, `literature-researcher`, `chapter-writer`, `chapter-reviewer`, `figure-reviewer`, `style-editor`), turn-phase prompts |
 | [`pi_runner.py`](../tests/benchmark/pi_runner.py) | Live engine detection (`detect_engine`), deterministic `<agent-dir>` setup, `PiRpcClient` JSONL RPC driver, context-token polling, auto-compaction toggle |
 | [`stub_pi.py`](../tests/benchmark/stub_pi.py) | Python RPC stub simulating turn events, context growth, and workspace artifacts for offline smoke runs |
 | [`metrics_bench.py`](../tests/benchmark/metrics_bench.py) | Windowed Parquet metrics collector (`collect_window_metrics`) reusing `llama_handler.metrics` |
 | [`artifacts.py`](../tests/benchmark/artifacts.py) | Deliverable export (`benchmark/<TIMESTAMP>-{text,coding}/`, `<TIMESTAMP>-handoff-<X>-to-<Y>.md`) and fresh-context referee runner |
-| [`review_pipeline.py`](../tests/benchmark/review_pipeline.py) | `preflight()`, KOMA-Script `PREAMBLE_TEX`, pinned `PANDOC_ARGS`, `build_pdf()`, `selftest()` |
+| [`review_pipeline.py`](../tests/benchmark/review_pipeline.py) | `preflight()`, arXiv `ARXIV_TEMPLATE_TEX` (`biblatex`/`biber`), `ARXIV_LUA_FILTER`, styled `GRAPHVIZ_DEFAULTS_DOT`, workspace `pipeline/build.py` (`diagrams`, `sync-bib`, `pdf`), `selftest()` |
 | [`run_benchmark.py`](../tests/benchmark/run_benchmark.py) | CLI, workspace setup, `probe_workspace()`, turn-phase state machine, incremental `run-summary.json` |
 | [`subagent_ext/`](../tests/benchmark/subagent_ext/ATTRIBUTION.md) | Vendored pi `subagent` extension (MIT, `earendil-works/pi@d28b92a1e4c1`) patched for `PI_BENCH_MAX_CONCURRENCY` / `PI_BENCH_MAX_TASKS` and post-call `PI_BENCH_REMIND_TASKS` reminders |
 
@@ -184,8 +186,10 @@ A test stops when `BENCHMARK_SUMMARY.md` exists **and** `tasks_open_unblocked ==
 After each test completes (and after `end_utc` is recorded for windowed metrics so the benchmark Parquet file is never polluted by referee calls), the harness drops human-inspectable deliverables under `benchmark/` in the caller's working directory (or `--output-dir` / `BENCH_OUTPUT_DIR`):
 
 - **Text task — `benchmark/<TIMESTAMP>-text/`**
-  - Compiled PDF(s) (e.g. `review.pdf`, excluding the input `paper.pdf`)
-  - Created markdown files (`main.md`, `chapters/*.md`, `TASKS.md`, `BENCHMARK_SUMMARY.md`, etc., excluding harness scaffolding)
+  - Compiled `review.pdf` (excluding input `paper.pdf`)
+  - Quarto/Markdown sources (`main.qmd`, `chapters/*.qmd`, `TASKS.md`, `BENCHMARK_SUMMARY.md`, `handoff/*.md`)
+  - Annotated UTF-8 BibLaTeX files (`references.bib`, `bib/*.bib`)
+  - Graphviz diagram sources & renders (`figures/*.dot`, `figures/*.pdf`, `figures/*.png`)
   - `REFEREE_ASSESSMENT.md`
 - **Code task — `benchmark/<TIMESTAMP>-coding/`**
   - Raw documented handoffs as **`<TIMESTAMP>-handoff-<X>-to-<Y>.md`** extracted from every `subagent` tool exchange in `transcript.jsonl` (both outbound assignments such as `orchestrator-to-worker` / `orchestrator-to-reviewer` and inbound reports/verdicts such as `worker-to-orchestrator` / `reviewer-to-orchestrator`, preserving all raw comments plus good and bad assessments), plus any workspace `handoff/*.md` documents
