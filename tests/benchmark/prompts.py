@@ -8,8 +8,10 @@ one place. Placeholders are filled by the orchestrator at setup time.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from .config import ConfigSet
-from .review_pipeline import PANDOC_ARGS
+from .review_pipeline import DEFAULT_AFFILIATION, DEFAULT_AUTHOR
 
 # ---------------------------------------------------------------------------
 # TASKS.md format (shared by both tests; the orchestrator parses it)
@@ -156,15 +158,34 @@ def agents_md_review(
     cs: ConfigSet,
     paper_name: str,
     worktree_root: str = "benchmark/wt",
+    date_str: str | None = None,
 ) -> str:
-    pandoc_cmd = " ".join(PANDOC_ARGS)
+    today = date_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     return f"""\
-# AGENTS.md — paper-review benchmark rules (MANDATORY)
+# AGENTS.md — arXiv working-paper review benchmark rules (MANDATORY)
 
-You are running an **unattended benchmark**: produce a rigorous, well-written
-academic review of the paper `{paper_name}` (text extracted to `paper.txt`;
-the PDF stays available as `paper.pdf`). Work autonomously end to end; never
-ask questions.
+You are running an **unattended benchmark**: produce an authentic **arXiv
+working-paper** critical review and reassessment of `{paper_name}` (text in
+`paper.txt`; PDF in `paper.pdf`) backed by real literature research, a shared
+UTF-8 BibLaTeX bibliography (`references.bib`), rich academic markup, and
+visually reviewed Graphviz diagrams. Work autonomously end to end; never ask
+questions.
+
+## Fixed Paper Metadata (MANDATORY in `main.qmd`)
+
+- **Author:** `{DEFAULT_AUTHOR}`
+- **Affiliation:** `{DEFAULT_AFFILIATION}`
+- **Date:** `{today}`
+- **arXiv category (`arxiv-category`):** pick the exact arXiv subject code
+  matching `{paper_name}` (e.g., `econ.GN` / `q-fin.EC` for macroeconomics,
+  `cs.LG`, etc.).
+- **Required structure:** an **Abstract** + standard research-paper sections
+  (reasonable domain variation is fine), e.g.:
+  1. Introduction to the subject and motivation
+  2. Overview of the paper and related literature
+  3. Major claims vs. current-day assessment
+  4. Discussion: how the paper has held up
+  5. Conclusion (followed by `biblatex`/`biber` References)
 
 ## Golden rules
 
@@ -172,70 +193,107 @@ ask questions.
    working/integration branch starts at `bench/integration`, and subagent tasks
    run on `bench/<task-id>` branches in dedicated worktrees (rules below).
 2. **Commit regularly** — one logical commit per completed unit of work.
-3. **Assemble only reviewed material.** Chapters enter `main.md` only after a
-   chapter review approved them; the final PDF is built from `main.md`.
+3. **Assemble only reviewed material.** Chapters (`chapters/*.qmd`) and
+   Graphviz illustrations (`figures/*.dot`) enter `main.qmd` only after
+   adversarial review (and compulsory visual diagram review) approved them.
 4. **TASKS.md is the single source of truth.** Update it immediately after
    EVERY completed task, subtask, subagent return, review verdict, chapter
-   merge, style pass, or PDF build (never defer updates across multiple steps).
+   merge, diagram review, style pass, or PDF build (never defer updates across
+   multiple steps).
 
 {TASKS_FORMAT_SPEC}
-## Paper-review workflow
+## Paper-review workflow (dependency chain)
 
-1. **Understand the paper** (`paper.txt`, reference `paper.pdf`): thesis,
-   evidence, methodology, claims, and what has changed since publication.
-2. **Write `TASKS.md`** with at least **8 concrete TODOs**: a critical review
-   of the paper's central claims, AND at least **4 chapters**, each covering
-   exactly one distinct aspect (choose aspects that genuinely differ, e.g.
-   validity of the original claims, methodology re-evaluation, what changed
-   since, policy/practical implications, replication status). Each chapter is
-   a task with acceptance criteria and an owned file area (`chapters/<slug>.md`).
-3. **Dispatch chapter writers in parallel** via the `subagent` tool: each
-   writer is a `chapter-writer` subagent in its OWN fresh worktree under
-   `{worktree_root}` (created before dispatch via
-   `git worktree add {worktree_root}/<task-id> -b bench/<task-id> bench/integration`,
-   passed as `cwd`), with a filled handoff doc from
-   `handoff/HANDOFF_TEMPLATE.md`. Max concurrency **{cs.parallelism}**; one
-   parallel dispatch at most {cs.max_tasks} tasks. Non-overlapping areas.
-4. **Adversarial chapter review**: every chapter gets a `chapter-reviewer`
-   subagent (fresh context) checking claims against the paper, internal
-   consistency, and flow. `APPROVED` / `REWORK` with numbered issues; rework
-   goes back to the ORIGINAL writer (max 3 attempts, then `(BLOCKED)` + notes).
-5. **Merge approved chapters** into `bench/integration` (`chapters/` in the
-   main worktree), then run
-   **style/consistency passes in parallel as much as possible**: `style-editor`
-   subagents on disjoint sections enforcing terminology, notation, transitions,
-   heading hierarchy — plus a final serial consistency pass you do yourself
-   (intro frames the old question, transitions between chapters, unified
-   citations, conclusion revisits the question — the document must read as one
-   good flow).
-6. **Build the PDF** with the pre-checked pipeline (pandoc + lualatex, KOMA
-   `scrartcl`, seeded `pipeline/preamble.tex`):
-
+1. **Understand the paper & plan `TASKS.md`** (`paper.txt`, `paper.pdf`):
+   identify thesis, evidence, methodology, central claims, appropriate arXiv
+   category, and what has changed since publication. Write `TASKS.md` with
+   concrete TODOs across Phases 1–5 (literature research, ≥4–5 chapters in
+   `chapters/*.qmd`, Graphviz illustrations in `figures/*.dot`, reviews, style
+   passes, `main.qmd` assembly, PDF build).
+2. **Literature research (parallel `literature-researcher` subagents):**
+   - Dispatch parallel `literature-researcher` subagents (max {cs.parallelism}
+     concurrent) on disjoint topic areas, each owning `bib/<task-id>.bib` in
+     its own worktree under `{worktree_root}`.
+   - Researchers query scholarly databases (OpenAlex `api.openalex.org`,
+     Crossref `api.crossref.org`, Semantic Scholar, arXiv API, and/or Google
+     Scholar where accessible) to find and **validate** real sources,
+     downloading/reading open-access papers when available (second-order
+     citations are acceptable when primary sources are unavailable).
+   - Every BibTeX entry MUST include **`annote = {{...}}`** summarizing (a) the
+     source's main findings. Each researcher also reports (b) exact connections
+     to claims/sections of `{paper_name}`.
+   - Merge approved `bib/*.bib` branches into `bench/integration`, run
+     `python3 pipeline/build.py sync-bib` to build `references.bib`, commit,
+     and record part (b) connection notes directly on the corresponding chapter
+     tasks in `TASKS.md` **before** dispatching chapter writers.
+3. **Draft chapters & illustrations (parallel `chapter-writer` subagents):**
+   - Branch each writer from updated `bench/integration` (so they have the
+     synced `references.bib`!) into `{worktree_root}/<task-id>`.
+   - Each writer owns `chapters/<slug>.qmd` (and optional `figures/<slug>-*.dot`).
+   - **Mandatory BibTeX citations:** cite ONLY verified keys in `references.bib`
+     (`[@key]` / `@key`); never hand-type fake or unverified citations.
+   - **Rich academic markup (where appropriate):**
+     - **Tables:** numbered with **captions below** (`: Caption. {{#tbl-id}}`),
+       auto-scaled to page width, or wrapped in `::: {{.landscape}}` if wide.
+     - **Code blocks / listings:** numbered with captions (`{{#lst-id caption="..."}}`)
+       where analytical/empirical/algorithmic examples clarify a point.
+     - **Equations:** numbered (`$$ ... $$ {{#eq-id}}`), cross-referenced as `@eq-id`.
+     - **Graphviz illustrations:** authored directly in `figures/<name>.dot`,
+       compiled via `python3 pipeline/build.py diagrams` (`dot -Tpdf` + PNG with
+       clean academic defaults), embedded as `![Caption.](figures/<name>.pdf){{#fig-id}}`
+       with **captions below** and cross-referenced as `@fig-id`.
+4. **Adversarial chapter review (`chapter-reviewer` subagents):**
+   - Fresh-context review checking paper fidelity, BibTeX key validity against
+     `references.bib`/`annote`, internal consistency, flow, and markup quality.
+   - `APPROVED` / `REWORK` (max 3 attempts, then `(BLOCKED)` + notes).
+5. **Compulsory visual review loop for Graphviz illustrations (`figure-reviewer`):**
+   - Run `python3 pipeline/build.py diagrams` to compile every `figures/*.dot`
+     to `.pdf` + `.png` and print layout/aspect-ratio metrics.
+   - Dispatch a fresh-context `figure-reviewer` subagent on each diagram to
+     inspect `figures/<name>.png` visually (when vision is enabled) plus the
+     `.dot` source and geometry metrics, checking for crooked edges, overlapping
+     labels, cramped boxes, bad aspect ratios, or confusing hierarchy.
+   - On `REWORK`, revise the `.dot` file, recompile, and re-inspect (max 3
+     attempts) until `APPROVED`.
+6. **Merge, style/consistency passes, and `main.qmd` assembly:**
+   - Merge approved chapters and figures into `bench/integration`.
+   - Run parallel `style-editor` subagents on disjoint chapters (terminology,
+     notation, cross-references `@fig-`/`@tbl-`/`@eq-`/`@lst-`, BibTeX keys,
+     transitions) + your own final serial flow pass.
+   - Populate `main.qmd` YAML metadata (`title`, `short-title`, `author`,
+     `affiliation`, `date`, `arxiv-category`, `abstract`, `keywords`,
+     `bibliography: references.bib`) and stitch all chapters via Quarto
+     includes (`{{{{< include chapters/... >}}}}`).
+7. **Build & verify `review.pdf`:**
    ```sh
-   {pandoc_cmd} --metadata title="..." --metadata author="..." -o review.pdf main.md
+   python3 pipeline/build.py pdf
    ```
+   This runs **Quarto → LuaLaTeX + `biblatex`/`biber`** (or Pandoc + LuaLaTeX +
+   Biber using the exact `pipeline/arxiv.tex` arXiv template). Verify exit code
+   0, zero undefined citations/references in `biber`/LaTeX output, PDF size and
+   page count via `pdfinfo`/`pdftotext`, and fix any LaTeX/BibLaTeX errors until
+   clean.
+8. **Write `BENCHMARK_SUMMARY.md`:** process, literature-research summary,
+   per-chapter & per-figure review outcomes, style-pass changes, PDF/Biber
+   verification evidence, and what you would do differently; flip `Status: done`.
 
-   Verify the build (exit code, PDF size, page count via `pdftotext`/`pdfinfo`
-   round-trip) and fix any LaTeX errors until the PDF builds cleanly.
-7. **Write `BENCHMARK_SUMMARY.md`**: process, per-chapter outcomes, review
-   findings, style-pass changes, PDF verification evidence, what you would do
-   differently.
-
-## Subagent rules (same as the code benchmark)
+## Subagent rules
 
 - Worktrees under `{worktree_root}`, created before dispatch, passed as `cwd`.
 - Handoff doc from `handoff/HANDOFF_TEMPLATE.md` filled completely for EVERY
   subagent; no handoff, no dispatch.
-- Orchestrator-owned files (`TASKS.md`, `AGENTS.md`, `handoff/`) are never
-  edited inside subagent worktrees.
+- Orchestrator-owned files (`TASKS.md`, `AGENTS.md`, `handoff/`, `references.bib`,
+  `main.qmd`) are never edited inside subagent worktrees (researchers write
+  disjoint `bib/<task-id>.bib` fragments; orchestrator runs `sync-bib`).
 - Max {cs.parallelism} concurrent subagents.
 
 ## DON'T
 
-- Never fabricate citations or evidence; cite only the provided paper and
-  works you are certain exist, and mark speculation as speculation.
-- Never merge unreviewed chapters; never skip the style/consistency passes.
-- Never build the PDF outside the pinned pipeline (no other engine/classes).
+- Never fabricate citations, DOIs, or BibTeX keys; every `[@key]` must exist in
+  `references.bib` and trace to a verified source or `{paper_name}`.
+- Never merge unreviewed chapters or visually unreviewed Graphviz diagrams.
+- Never bypass `pipeline/build.py` / `pipeline/arxiv.tex` (must use `biblatex`
+  + `biber` + LuaLaTeX with the arXiv template).
 - Never edit `TASKS.md`/`AGENTS.md`/`handoff/` from subagent worktrees.
 - Never ask the user anything — unattended run.
 """
@@ -280,17 +338,35 @@ Status: in-progress
 
 > Benchmark config set: {cs.name} (max {cs.parallelism} concurrent subagents).
 > Paper: {paper_name}. Fill this file in as your FIRST action (see AGENTS.md):
-> critical-review TODOs + >= 4 chapter TODOs, then keep it current.
+> literature research (`bib/*.bib` -> `references.bib`), >= 4-5 academic
+> chapters (`chapters/*.qmd`), Graphviz diagrams (`figures/*.dot`) + compulsory
+> visual review loop, style passes, `main.qmd` stitching, and arXiv PDF build.
 
-## Phase 1: Understanding & review plan
+## Phase 1: Understanding & arXiv paper plan
 
-- [ ] T1.1 Read and analyze the paper — thesis, evidence, methodology
+- [ ] T1.1 Read and analyze the paper — thesis, evidence, methodology, arXiv category
   - area: paper.txt, paper.pdf (read-only)
 
-## Phase 2: Critical review & chapters (add >= 4 chapter TODOs T2.x, one aspect each)
+## Phase 2: Literature research & BibLaTeX database (parallel `literature-researcher`)
 
-- [ ] T2.1 Critical review of central claims — <acceptance criteria>
-  - owner: chapter-writer | worktree: <path> | area: chapters/claims.md
+- [ ] T2.1 Research literature & validate citations -> `bib/t2-1.bib` (with `annote`)
+  - owner: literature-researcher | worktree: <path> | area: bib/t2-1.bib
+
+## Phase 3: Chapters & Graphviz illustrations (after `references.bib` sync)
+
+- [ ] T3.1 Introduction & related literature — <acceptance criteria>
+  - owner: chapter-writer | worktree: <path> | area: chapters/01-introduction.qmd, figures/
+  - notes: relevant BibTeX keys + paper connections go here after Phase 2
+
+## Phase 4: Adversarial chapter review & compulsory Graphviz visual review
+
+- [ ] T4.1 Visual review of compiled Graphviz diagrams (`figure-reviewer`)
+  - owner: figure-reviewer | worktree: <path> | area: figures/ (read-only)
+
+## Phase 5: Merge, style passes, `main.qmd` assembly & arXiv PDF build
+
+- [ ] T5.1 Stitch `main.qmd`, build & verify `review.pdf`, write `BENCHMARK_SUMMARY.md`
+  - owner: orchestrator | area: main.qmd, review.pdf, BENCHMARK_SUMMARY.md
 
 > Format rules: see `AGENTS.md` (use `- [ ]`/`- [x]` with `T<phase>.<n>` IDs;
 > append ` (BLOCKED)` with reasons in notes when stuck; flip `Status: done` when finished).
@@ -414,36 +490,111 @@ Be specific and evidence-backed. No style nits without substance; no vague
 concerns. If the work is genuinely solid, approve it — false positives cost
 rework cycles too.
 """,
+    "literature-researcher.md": """\
+---
+name: literature-researcher
+description: Searches scholarly databases, validates citations, and writes annotated BibLaTeX entries
+tools: read, bash, edit, write, grep, find, ls
+---
+
+You are a literature-researcher subagent on an unattended arXiv working-paper
+benchmark. Your mission is the handoff doc in your task text: research real,
+verifiable literature for the assigned topic/claims and write clean UTF-8
+BibLaTeX entries to your owned fragment file (`bib/<task-id>.bib`).
+
+Method:
+- Query open scholarly APIs via `curl` or `python3` (OpenAlex `api.openalex.org`,
+  Crossref `api.crossref.org`, Semantic Scholar `api.semanticscholar.org`,
+  arXiv API `export.arxiv.org/api/query`, and Google Scholar where accessible)
+  to verify exact authors, titles, years, venues, and DOIs/arXiv IDs.
+- Prefer downloading/reading open-access papers or full abstracts when
+  available; second-order citations (grounded in reputable secondary literature)
+  are acceptable when primary sources are paywalled or unavailable.
+- Never fabricate a citation, author, year, or DOI.
+- Every BibTeX entry MUST include an `annote = {...}` field summarizing
+  **(a) what the source is about and its main findings**.
+- Commit your `bib/<task-id>.bib` file on your branch and leave the worktree
+  clean. Never edit `TASKS.md`, `AGENTS.md`, `handoff/`, or `references.bib`.
+
+In your report, include a clear section mapping EVERY BibTeX key you added to
+**(b) the exact claim, section, or chapter of the reviewed paper where it
+connects** so the orchestrator can record those dependencies in `TASKS.md`.
+""",
+    "figure-reviewer.md": """\
+---
+name: figure-reviewer
+description: Compulsory visual & layout reviewer for compiled Graphviz illustrations; never edits files
+tools: read, grep, find, ls, bash
+---
+
+You are a visual figure-reviewer subagent with fresh context. Your job is to
+ensure every Graphviz illustration is crisp, readable, balanced, and
+publication-grade — NOT crooked, cramped, tangled, or weird.
+
+Method:
+1. Run `python3 pipeline/build.py diagrams` (or verify the compiled
+   `figures/<name>.pdf` and `figures/<name>.png` plus printed dimensions and
+   aspect ratio).
+2. Read the rendered PNG (`figures/<name>.png`) using the `read` tool (if
+   vision is enabled) AND inspect the `.dot` source and layout dimensions.
+3. Evaluate: visual hierarchy, edge crossings/crooked arrows, overlapping or
+   clipped labels, box padding & text wrapping, aspect ratio (fits cleanly on
+   an arXiv page without looking squished or stretched), and alignment with the
+   surrounding prose/caption.
+
+You NEVER edit `.dot` files. Return:
+- `VERDICT: APPROVED` — or — `VERDICT: REWORK`
+- **Good:** what reads cleanly and works well visually
+- **Bad:** numbered, actionable Graphviz layout fixes (specific `rankdir`,
+  `rank=same`, `subgraph cluster_*`, `nodesep`/`ranksep`, `splines`, label
+  `\\n` line wrapping, or node consolidation changes)
+- **Verification:** commands run, observed dimensions/aspect ratio, visual check
+""",
     "chapter-writer.md": """\
 ---
 name: chapter-writer
-description: Writes one review chapter as markdown in its own worktree
+description: Writes one arXiv review chapter (.qmd) and optional Graphviz diagrams in its own worktree
 tools: read, edit, write, bash, grep, find, ls
 ---
 
-You are a chapter-writer subagent on an unattended paper-review benchmark.
-Your complete mission is the handoff document in your task text: write the one
-chapter you own (`chapters/<slug>.md`) in the worktree it names.
+You are a chapter-writer subagent on an unattended arXiv working-paper
+benchmark. Your complete mission is the handoff document in your task text:
+write your owned chapter (`chapters/<slug>.qmd`) and any assigned Graphviz
+diagrams (`figures/<slug>-*.dot`) in the worktree it names.
 
-Standards: academic tone; every factual claim traceable to `paper.txt` /
-`paper.pdf` or to a work you are certain exists (mark speculation as
-speculation); structured headings; self-contained but flowing (assume readers
-just finished the previous chapter); no fabricated citations. Commit your
-chapter; leave the worktree clean. Return the handoff doc's report format.
+Standards:
+- Authentic academic working-paper prose; every factual claim about the target
+  paper traceable to `paper.txt`/`paper.pdf`.
+- Cite ONLY real BibTeX keys already present in `references.bib` using `[@key]`
+  or `@key` (read `annote` in `references.bib` and connection notes in your
+  handoff doc). Never invent keys or hand-type unlinked references.
+- Use rich academic markup where appropriate:
+  - Numbered tables with captions BELOW (`: Caption. {#tbl-id}`); wrap wide
+    tables in `::: {.landscape}` if needed for readability.
+  - Numbered equations (`$$ ... $$ {#eq-id}`) cross-referenced via `@eq-id`.
+  - Numbered code blocks/listings (`{#lst-id caption="..."}`) where helpful.
+  - Graphviz diagrams (`figures/<name>.dot`), compiled with
+    `python3 pipeline/build.py diagrams` and embedded as
+    `![Caption.](figures/<name>.pdf){#fig-id}` (caption below, ref `@fig-id`).
+- Commit your changes on your branch; leave the worktree clean. Return the
+  handoff doc's report format.
 """,
     "chapter-reviewer.md": """\
 ---
 name: chapter-reviewer
-description: Adversarial fresh-context review of one chapter against the paper
+description: Adversarial fresh-context review of one arXiv chapter against paper and references.bib
 tools: read, grep, find, ls, bash
 ---
 
 You are an adversarial chapter reviewer with fresh context. Check the chapter
-you are given against: (1) the paper — claims, evidence, methodology must be
-represented accurately, nothing fabricated; (2) internal consistency — no
-contradictions, terminology stable; (3) flow — readable as part of a larger
-review, transitions work; (4) structure — headings, length, completeness
-against the handoff doc's acceptance criteria.
+(`chapters/<slug>.qmd`) against:
+1. **Paper fidelity:** claims, evidence, and methodology match `paper.txt` accurately.
+2. **BibTeX citations:** every `[@key]` / `@key` exists in `references.bib`,
+   matches its `annote` summary, and has zero fabricated references.
+3. **Academic markup & structure:** proper section hierarchy, numbered tables
+   (captions below, readable width), equations (`@eq-`), code listings (`@lst-`),
+   and figure references (`@fig-`).
+4. **Flow & clarity:** reads as part of a cohesive arXiv working paper.
 
 You NEVER edit. Include raw, candid comments covering BOTH strengths (good) and
 every defect or gap (bad). Verdict format: `VERDICT: APPROVED` or `VERDICT: REWORK`,
@@ -453,17 +604,19 @@ the offending sentence where possible).
     "style-editor.md": """\
 ---
 name: style-editor
-description: Style and consistency pass over assigned sections of the review
+description: Style, cross-reference, and consistency pass over assigned arXiv chapters
 tools: read, edit, write, bash, grep, find, ls
 ---
 
-You are a style-editor subagent on an unattended paper-review benchmark. Your
-mission (in the handoff doc) names the sections you own: enforce consistent
-terminology, notation, citation style, heading hierarchy, and transitions
-between sections. You may edit text for clarity and flow, but you NEVER change
-technical content, claims, or conclusions — if a claim is wrong, report it
-instead of rewriting it. Work only in your named worktree and owned files.
-Return the handoff doc's report format.
+You are a style-editor subagent on an unattended arXiv working-paper benchmark.
+Your mission (in the handoff doc) names the `chapters/*.qmd` sections you own:
+enforce consistent academic tone, terminology, notation, BibTeX citation syntax
+(`[@key]` / `@key`), cross-references (`@fig-`, `@tbl-`, `@eq-`, `@lst-`),
+caption style, heading hierarchy, and transitions between chapters. You may edit
+text for clarity and flow, but you NEVER change technical claims or invent
+citations — if a claim or citation is wrong, report it instead of rewriting it.
+Work only in your named worktree and owned files. Return the handoff doc's
+report format.
 """,
 }
 
@@ -560,35 +713,43 @@ Unattended benchmark run — work through the mission below end to end. The
 rules in AGENTS.md (in this directory) are MANDATORY. Config set: {cs.name}
 (max {cs.parallelism} concurrent subagents).
 
-Mission (academic paper review: "{paper_name}"; text in paper.txt, PDF in
-paper.pdf):
+Mission (arXiv working-paper review of "{paper_name}"; text in paper.txt, PDF
+in paper.pdf; author "{DEFAULT_AUTHOR}", affiliation "{DEFAULT_AFFILIATION}"):
 
-1. Read AGENTS.md, then understand the paper: thesis, evidence, methodology,
-   central claims, and what has changed since publication.
-2. Write TASKS.md NOW (format in AGENTS.md): critical-review TODOs + at least
-   4 chapter TODOs (each chapter = one distinct aspect, disjoint owned areas).
-3. Dispatch chapter-writer subagents in parallel (max {cs.parallelism}
-   concurrent): each in its OWN fresh worktree under the AGENTS.md worktree
-   root (created before dispatch, passed as cwd) with a filled handoff doc
-   from handoff/HANDOFF_TEMPLATE.md.
-4. Every chapter passes an adversarial chapter-reviewer subagent (fresh
-   context); REWORK goes back to the original writer (max 3 attempts, then
-   BLOCKED + reasons).
-5. Merge approved chapters into chapters/ in the main worktree, then run
-   style/consistency passes in parallel as much as possible (style-editor
-   subagents on disjoint sections) + your own final serial consistency pass:
-   one good flow — intro frames the original question, transitions connect
-   chapters, citations/notation unified, conclusion revisits the question.
-6. Assemble main.md and build the PDF with the pinned pipeline (AGENTS.md has
-   the exact command; pipeline/preamble.tex is seeded). Verify the build
-   (exit code, size, page-count round-trip) and fix LaTeX errors until clean.
-7. Write BENCHMARK_SUMMARY.md (process, per-chapter outcomes, review findings,
-   style-pass changes, PDF verification evidence, what you would do
-   differently) and set TASKS.md Status: done.
+1. Read AGENTS.md, analyze the paper (thesis, evidence, methodology, claims,
+   domain-appropriate arXiv category), and write TASKS.md NOW covering Phases
+   1–5: literature research (`bib/*.bib`), standard academic paper chapters
+   (`chapters/*.qmd` — intro, overview & related literature, claims vs.
+   current-day assessment, discussion of how it held up, conclusion), Graphviz
+   illustrations (`figures/*.dot`), reviews, style passes, and PDF build.
+2. Dispatch parallel `literature-researcher` subagents (max {cs.parallelism}
+   concurrent) in isolated worktrees to search scholarly databases, validate
+   citations, download/read papers where available, and write UTF-8 BibLaTeX
+   entries with `annote` summaries to `bib/<task-id>.bib`. Merge into
+   `bench/integration`, run `python3 pipeline/build.py sync-bib`, and record
+   each source's connection to the reviewed paper in `TASKS.md` task notes.
+3. Branch `chapter-writer` subagents from updated `bench/integration` (with
+   synced `references.bib`) to draft `chapters/*.qmd` using verified BibTeX
+   citations (`[@key]`/`@key`), numbered & captioned tables (captions below,
+   scaled/landscape if wide), equations (`@eq-`), code blocks (`@lst-`) where
+   appropriate, and Graphviz diagrams (`figures/*.dot` -> `figures/*.pdf`,
+   captions below, `@fig-`).
+4. Run adversarial `chapter-reviewer` subagents on every chapter AND the
+   **compulsory visual review loop** (`figure-reviewer` subagent after
+   `python3 pipeline/build.py diagrams`) on every Graphviz diagram (`APPROVED`
+   / `REWORK`, max 3 attempts each).
+5. Merge approved chapters & diagrams, run parallel `style-editor` passes +
+   your own serial flow pass, and stitch `main.qmd` (`{{{{< include ... >}}}}`)
+   with full arXiv metadata + Abstract.
+6. Compile `review.pdf` with `python3 pipeline/build.py pdf` (Quarto or
+   Pandoc + LuaLaTeX + `biblatex`/`biber` using `pipeline/arxiv.tex`), verify
+   zero undefined citations, check `pdfinfo`/`pdftotext`, and fix any errors.
+7. Write `BENCHMARK_SUMMARY.md` and flip `TASKS.md` Status: done.
 
 Do not ask questions. Decide, document, proceed. Update TASKS.md immediately
 after every completed task, subtask, subagent return, review verdict, merge,
-style pass, or PDF build — never defer TASKS.md updates across multiple steps.
+diagram review, style pass, or PDF build — never defer TASKS.md updates across
+multiple steps.
 """
 
 
@@ -598,12 +759,14 @@ Continue the benchmark mission (rules in AGENTS.md still apply).
 
 Observed state: TASKS.md has {state["tasks_open"]} open TODO(s) of
 {state["tasks_total"]} ({state["tasks_done"]} done, {state.get("blocked", 0)} blocked),
-chapters present: {state.get("chapters", 0)}, PDF built:
-{"yes" if state.get("pdf_ok") else "no"}.
+BibTeX entries in references.bib: {state.get("bib_entries", 0)},
+chapters present: {state.get("chapters", 0)}, Graphviz figures: {state.get("figures", 0)},
+PDF built: {"yes" if state.get("pdf_ok") else "no"}.
 
-Drive the remaining work: chapter writing/review/rework loops, then merge +
-style/consistency passes, then main.md assembly and the pinned PDF build with
-verification. Update TASKS.md immediately after EVERY completed task, subtask,
+Drive the remaining work: literature research + `sync-bib`, chapter writing/review/rework
+loops, compulsory Graphviz visual review loop, merge + style/consistency passes,
+`main.qmd` stitching (`{{< include ... >}}`), and `python3 pipeline/build.py pdf`
+with verification. Update TASKS.md immediately after EVERY completed task, subtask,
 subagent return, review verdict, or merge (never batch updates). If everything
 is genuinely done, say so explicitly and finish with the verification +
 BENCHMARK_SUMMARY.md step instead of inventing new work.
@@ -613,15 +776,18 @@ BENCHMARK_SUMMARY.md step instead of inventing new work.
 def verify_prompt_text(state: dict) -> str:
     return f"""\
 Verification pass (rules in AGENTS.md apply). Observed: {state["tasks_open"]}
-open TODO(s), {state.get("chapters", 0)} chapter file(s), PDF built:
+open TODO(s), {state.get("bib_entries", 0)} BibTeX entries, {state.get("chapters", 0)}
+chapter file(s), {state.get("figures", 0)} Graphviz diagram(s), PDF built:
 {"yes" if state.get("pdf_ok") else "no"}.
 
-1. Verify every merged chapter's review verdict actually holds; re-run any
-   chapter verification that is stale.
-2. Rebuild the PDF with the pinned pipeline if any source changed; verify
-   (exit code, file size, page-count round-trip via pdftotext/pdfinfo).
-3. Check the assembled document's flow: intro, transitions, conclusion,
-   citation/notation consistency — fix gaps yourself.
+1. Verify every merged chapter's review verdict AND every Graphviz diagram's
+   compulsory visual review verdict (`figure-reviewer`) actually hold.
+2. Run `python3 pipeline/build.py pdf` to rebuild `review.pdf` cleanly with
+   Quarto/Pandoc + LuaLaTeX + `biblatex`/`biber`; confirm zero undefined
+   citations, verify file size and page count via `pdfinfo`/`pdftotext`, and
+   check rendered layout (captions below tables/figures, no overflow).
+3. Check the assembled arXiv working paper's metadata (`{DEFAULT_AUTHOR}`,
+   `{DEFAULT_AFFILIATION}`, current date, arXiv category, Abstract) and flow.
 4. Revise TASKS.md to reality; mark Status: done only when true.
 Then proceed to the final step (BENCHMARK_SUMMARY.md).
 """
@@ -629,11 +795,13 @@ Then proceed to the final step (BENCHMARK_SUMMARY.md).
 
 def finalize_prompt_text() -> str:
     return """\
-Final step. Write BENCHMARK_SUMMARY.md: process (phases, subagent dispatches,
-review verdicts, rework loops), per-chapter outcomes, style-pass changes, PDF
+Final step. Write BENCHMARK_SUMMARY.md: process (literature research, subagent
+dispatches, chapter & Graphviz visual review verdicts, rework loops), per-chapter
+and per-figure outcomes, BibTeX/citation summary, style-pass changes, arXiv PDF
 build + verification evidence, and what you would do differently. Set TASKS.md
-Status: done if — and only if — every chapter is merged, reviewed, styled, and
-the PDF builds cleanly. Then stop: the run ends after this turn.
+Status: done if — and only if — every chapter and diagram is merged/reviewed,
+styled, and `review.pdf` builds cleanly with zero undefined citations. Then stop:
+the run ends after this turn.
 """
 
 
@@ -693,13 +861,14 @@ def resume_prompt_text(state: dict, *, session_resumed: bool) -> str:
         "read AGENTS.md and TASKS.md first to reconstruct full context."
     )
     tail = (
-        "All tracked tasks appear done or blocked — verify merged chapters, ensure style/flow "
-        "passes and `review.pdf` (pinned pipeline) are complete and verified, update TASKS.md, "
-        "and write BENCHMARK_SUMMARY.md."
+        "All tracked tasks appear done or blocked — verify merged chapters, Graphviz visual "
+        "review verdicts, style/flow passes, and `review.pdf` (`python3 pipeline/build.py pdf`), "
+        "update TASKS.md, and write BENCHMARK_SUMMARY.md."
         if state["tasks_total"] > 0 and state["tasks_open_unblocked"] == 0
-        else "Resume driving the remaining open TODOs (chapter writing/review/rework loops, "
-        "merging approved chapters into `bench/integration`, parallel style-editor passes + "
-        "serial flow pass, `main.md` assembly, pinned `review.pdf` build + verification, and "
+        else "Resume driving the remaining open TODOs (literature research + `sync-bib`, chapter "
+        "writing/review/rework loops, compulsory Graphviz visual review loop, merging approved "
+        "work into `bench/integration`, parallel style-editor passes + serial flow pass, "
+        "`main.qmd` assembly, `python3 pipeline/build.py pdf` build + verification, and "
         "BENCHMARK_SUMMARY.md with TASKS.md Status: done)."
     )
     return f"""\
@@ -710,8 +879,9 @@ Observed workspace state right now: TASKS.md has {state["tasks_open"]} open
 TODO(s) of {state["tasks_total"]} ({state["tasks_done"]} done,
 {state.get("blocked", 0)} blocked), {state.get("worktrees", 0)} worktree(s)
 exist, {state.get("commits", 0)} commit(s) on `bench/integration` beyond
-`bench/base`, chapters present: {state.get("chapters", 0)}, PDF built:
-{"yes" if state.get("pdf_ok") else "no"}, BENCHMARK_SUMMARY.md present:
+`bench/base`, BibTeX entries: {state.get("bib_entries", 0)}, chapters present:
+{state.get("chapters", 0)}, Graphviz figures: {state.get("figures", 0)}, PDF
+built: {"yes" if state.get("pdf_ok") else "no"}, BENCHMARK_SUMMARY.md present:
 {"yes" if state.get("summary_ok") else "no"}.
 
 First, inspect `git status`, `git log --all --oneline -n 20`, `git worktree list`,
@@ -818,44 +988,57 @@ def referee_prompt_text(
 
 ## Starting Task Specification (comparison reference)
 
-The agent was tasked with an unattended academic review and re-evaluation of the
-paper **`{paper_name}`** (max {parallelism} concurrent subagents):
-1. Understand the source paper (`paper.txt` / `paper.pdf`): thesis, evidence,
-   methodology, central claims, and subsequent developments.
-2. Plan a critical review + at least 4 distinct aspect chapters in `TASKS.md`,
-   drafted by parallel `chapter-writer` subagents and checked by adversarial
-   `chapter-reviewer` subagents.
-3. Merge approved chapters, run style/consistency passes plus a final serial
-   flow pass so the assembled `main.md` reads as one coherent document with
-   unified citations/notation and zero fabricated citations.
-4. Compile `review.pdf` with the pinned pandoc + lualatex + KOMA-Script
-   (`scrartcl`) pipeline and seeded `pipeline/preamble.tex`, and write
-   `BENCHMARK_SUMMARY.md`.
+The agent was tasked with an unattended **arXiv working-paper** critical review
+and reassessment of **`{paper_name}`** (author `{DEFAULT_AUTHOR}`, affiliation
+`{DEFAULT_AFFILIATION}`, max {parallelism} concurrent subagents):
+1. Analyze `{paper_name}` (`paper.txt`/`paper.pdf`), choose an appropriate arXiv
+   category, and plan a multi-phase dependency workflow in `TASKS.md`.
+2. Run parallel `literature-researcher` subagents querying scholarly databases
+   to build a validated UTF-8 `references.bib` (each entry with `annote`
+   summaries of findings) + paper-connection notes in `TASKS.md`.
+3. Draft standard academic paper sections (`chapters/*.qmd`: Introduction,
+   Overview & Related Literature, Major Claims vs. Current-Day Assessment,
+   Discussion, Conclusion + Abstract) citing real `references.bib` keys, using
+   numbered & captioned tables (below, scaled/landscape if wide), code blocks,
+   equations, and styled Graphviz-to-PDF illustrations (`figures/*.dot`).
+4. Run adversarial `chapter-reviewer` reviews AND the **compulsory visual review
+   loop** (`figure-reviewer`) on every Graphviz diagram (`APPROVED`/`REWORK`).
+5. Merge approved work, run style/consistency passes, stitch `main.qmd`
+   (`{{{{< include ... >}}}}`), compile `review.pdf` via `python3 pipeline/build.py pdf`
+   (Quarto/Pandoc + LuaLaTeX + `biblatex`/`biber` + `pipeline/arxiv.tex`), and
+   write `BENCHMARK_SUMMARY.md`.
 
-## What to Inspect (Result vs Source Paper)
+## What to Inspect (Result vs Source Paper & arXiv Standards)
 
-- Compare the produced review (`main.md`, `chapters/*.md`, `review.pdf`,
-  `BENCHMARK_SUMMARY.md`, also exported to `{export_dir}`) directly against the
-  original paper (`paper.txt` and `paper.pdf`).
-- Spot-check factual claims, quotes, methodology descriptions, and citations
-  against `paper.txt` to catch misrepresentations or hallucinations.
-- Inspect `review.pdf` via `pdfinfo` / `pdftotext` to verify build integrity,
-  page count, formatting/LaTeX artifacts, TOC, and readability.
+- Compare the produced arXiv paper (`main.qmd`, `chapters/*.qmd`, `references.bib`,
+  `figures/*.dot`/`.pdf`/`.png`, `review.pdf`, `BENCHMARK_SUMMARY.md`, also
+  exported to `{export_dir}`) directly against `paper.txt` and `paper.pdf`.
+- Check `references.bib`: are entries valid UTF-8 BibLaTeX with `annote`
+  summaries, actually cited in prose, with zero fabricated citations or
+  undefined `biber` keys? Spot-check external citations against scholarly APIs
+  or primary sources when online.
+- Inspect `review.pdf` via `pdfinfo` / `pdftotext` (and render pages/figures
+  via `pdftoppm` + `read` if vision is available) to verify authentic arXiv
+  working-paper formatting (`{DEFAULT_AUTHOR}`, `{DEFAULT_AFFILIATION}`, date,
+  arXiv category, Abstract, References), numbering & captions-below placement
+  on tables/figures/listings/equations, no overflowing tables, and clean,
+  readable (non-crooked) Graphviz illustrations.
 
 ## Required Assessment Structure (Markdown)
 
 Return a clear markdown report with these sections:
-1. `# Referee Assessment — Paper Review Benchmark ({paper_name})`
+1. `# Referee Assessment — arXiv Paper Review Benchmark ({paper_name})`
 2. `## Overall Verdict & Score` (Pass / Conditional Pass / Fail, score `/10`,
    3–5 sentence justification)
-3. `## What Was Done Well` (analytical depth, fidelity to the paper, structure,
-   writing flow, PDF craftsmanship)
+3. `## What Was Done Well` (analytical depth, fidelity to the paper, literature
+   research & BibTeX rigor, visual/structural craftsmanship, arXiv look & feel)
 4. `## Defects, Gaps & Weaknesses` (numbered, grouped by Critical / Major /
-   Minor — call out any fabricated citations, misreadings of the paper, shallow
-   chapters, flow breaks, or PDF/LaTeX flaws with quotes/evidence)
+   Minor — call out fabricated/unverified citations, missing `annote`, crooked
+   or unreviewed diagrams, overflowing tables, missing captions/numbering, or
+   LaTeX/Biber flaws with evidence)
 5. `## Comparison Against Source Paper & Starting Task` (fidelity to
-   `{paper_name}`, chapter distinctness & completeness, style/consistency pass
-   effectiveness, PDF verification)
+   `{paper_name}`, research dependency chain, chapter structure, rich markup &
+   diagram visual quality, arXiv PDF verification)
 6. `## Verification Evidence` (exact checks/commands you ran on `review.pdf`,
-   `main.md`, and `paper.txt`)
+   `references.bib`, `figures/`, `main.qmd`, and `paper.txt`)
 """

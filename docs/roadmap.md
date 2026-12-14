@@ -12,8 +12,10 @@ Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware
 
 ## Up Next
 
+### Engines & Runtimes
+- [ ] **Paiton engine support (#66)**: add `paiton` target (Podman + Docker) using prebuilt per-model GHCR images (assumed present locally; no image building/inlining), supporting vLLM OpenAI LLMs/VLMs (`kind: llm`), media HTTP/Web UI servers (`kind: server`), and one-shot GPU-exclusive CLI jobs (`kind: job`), unified weight/cache storage under `paths.hf_cache`, vLLM `/metrics` idle checks, and consolidated Parquet metrics + benchmark harness integration.
+
 ### Benchmark Harness & Evaluation
-- [ ] **arXiv working-paper `text` benchmark (#63)**: Quarto (`main.qmd` chapter includes) + LuaLaTeX + `biblatex`/`biber` arXiv template (`Donald DUCK`, `McDuck University, Duckburg`, current date, domain-matched arXiv category), abstract + standard academic structure, numbered & captioned tables (scaled/rotated as needed), code blocks, equations, and styled Graphviz-to-PDF illustrations, plus literature-research subagents feeding verified `references.bib` (`annote` summaries) + `TASKS.md` connection notes into chapter writers.
 - [ ] **Live benchmark sweeps (`p4` / `p6`)**: complete full `code` (RDFLib) + `text` (Stiglitz) live runs across Radiance and llama.cpp and compare throughput, latency, context growth, and referee scores.
 - [ ] **Transcript size compaction**: filter or compact streaming `message_update` / `tool_execution_update` deltas in `transcript.jsonl` (currently reaches ~700 MB on hour-long runs) while keeping full `tool_execution_end` / `message_end` handoff fidelity.
 - [ ] **Subagent KV prefix sharing / context handoff**: optional shared static prefix or parent-session fork for parallel workers (keeping reviewers fresh-context) to maximize KV cache reuse at higher concurrency (`p6`).
@@ -32,6 +34,9 @@ Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware
 - [ ] **`v1.0.0` stabilization**: freeze CLI flag names, Parquet schema, and `models-config.yaml` v1 schema once live benchmark feedback is folded in.
 
 ## Shipped Milestones
+
+### Unreleased (post-`v0.2.1`)
+- [x] arXiv working-paper `text` benchmark (#63): Quarto (`main.qmd` includes) / Pandoc + LuaLaTeX + `biblatex`/`biber` arXiv template (`Donald DUCK`, `McDuck University, Duckburg`), numbered & captioned tables (below, scaled/landscape), code listings, equations, styled Graphviz-to-PDF illustrations, `literature-researcher` (`bib/*.bib` with `annote` → `references.bib`) + compulsory `figure-reviewer` visual review loop, and `--vision`/`--offline` support.
 
 ### `v0.2.1` (2026-12-14)
 - [x] Benchmark `--thinking` flag (default `high`) and fail-fast on engine-error turns.

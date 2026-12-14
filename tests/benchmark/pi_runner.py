@@ -59,6 +59,7 @@ class EngineInfo:
     model_id: str
     context_window: int
     base_url: str
+    supports_vision: bool = False
 
 
 def _get_json(url: str, timeout: float, *, api_key: str | None = None) -> Any:
@@ -105,6 +106,7 @@ def detect_engine(base_url: str, *, timeout: float = 30.0) -> EngineInfo:
 
     context_window = FALLBACK_CONTEXT_WINDOW
     found_ctx = False
+    supports_vision = False
     try:
         props = _get_json(f"{base}/props", timeout, api_key=api_key)
         n_ctx = (
@@ -113,8 +115,23 @@ def detect_engine(base_url: str, *, timeout: float = 30.0) -> EngineInfo:
         if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and n_ctx > 0:
             context_window = n_ctx
             found_ctx = True
+        if isinstance(props, dict):
+            modalities = props.get("modalities")
+            if isinstance(modalities, dict) and modalities.get("vision") is True:
+                supports_vision = True
     except (OSError, ValueError):
         pass  # engine without /props: fall back
+
+    if not supports_vision:
+        first_model = models_list[0]
+        caps = first_model.get("capabilities")
+        mods = first_model.get("modalities") or first_model.get("input_modalities")
+        if (
+            (isinstance(caps, dict) and caps.get("vision") is True)
+            or (isinstance(mods, dict) and mods.get("vision") is True)
+            or (isinstance(mods, list) and "image" in mods)
+        ):
+            supports_vision = True
 
     if not found_ctx:
         for key in ("max_model_len", "context_length", "n_ctx"):
@@ -137,6 +154,7 @@ def detect_engine(base_url: str, *, timeout: float = 30.0) -> EngineInfo:
         model_id=model_id,
         context_window=context_window,
         base_url=base,
+        supports_vision=supports_vision,
     )
 
 
@@ -152,6 +170,7 @@ def setup_agent_dir(
     model_id: str,
     context_window: int,
     subagent_ext_src: Path,
+    supports_vision: bool = False,
 ) -> None:
     """Write a fully deterministic pi agent dir for the benchmark."""
     agent_dir.mkdir(parents=True, exist_ok=True)
@@ -163,6 +182,7 @@ def setup_agent_dir(
         provider_base += "/v1"
     api_key = get_radiance_api_key()
     max_tokens = min(16_384, max(1, context_window))
+    input_modalities = ["text", "image"] if supports_vision else ["text"]
     models_json = {
         "providers": {
             "bench": {
@@ -176,7 +196,7 @@ def setup_agent_dir(
                         "id": model_id,
                         "name": f"{model_id} (local benchmark)",
                         "reasoning": True,
-                        "input": ["text"],
+                        "input": input_modalities,
                         "contextWindow": context_window,
                         "maxTokens": max_tokens,
                         "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0},
@@ -227,6 +247,7 @@ def build_pi_cmd(
     stub_pi_path: Path | None = None,
     tools: list[str] | None = None,
     session_file: Path | None = None,
+    offline: bool = True,
 ) -> list[str]:
     if stub_pi_path is not None:
         return [sys.executable, str(stub_pi_path)]
@@ -248,8 +269,9 @@ def build_pi_cmd(
         opts.thinking,
         "-a",
         "--no-mcp",
-        "--offline",
     ]
+    if offline:
+        cmd.append("--offline")
     if session_file is not None:
         cmd.extend(["--session", str(session_file)])
     if tools:
