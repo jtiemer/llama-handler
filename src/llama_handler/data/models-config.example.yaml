@@ -96,11 +96,15 @@ radiance:
 # Run `llama-handler config scan` (or `llama-handler models --scan`) to discover
 # GGUF, RAD, and HF checkpoint models already cached under hf_cache/hub/.
 #
-# Radiance `model:` path shorthands:
-#   - `hf:owner/repo:filename.rad` -> auto-resolves snapshot in hf_cache/hub/
-#   - `hf:owner/repo`              -> resolves single .rad or snapshot dir
-#   - `hf_hub:relative/path`       -> /models/relative/path
-#   - `/models/...`                -> passed verbatim
+# All models are resolved strictly from `hf_cache/hub/` and downloaded only via
+# the `hf` CLI (containers mount the cache read-only with HF_HUB_OFFLINE=1):
+#   - llama.cpp `hf-repo:` -> resolved to local `/root/.cache/huggingface/hub/...`
+#     `model = ...` paths in presets.ini (uncached models are omitted until downloaded)
+#   - Radiance `model:` shorthands (omitted until cached; never emits raw repo IDs):
+#     - `hf:owner/repo:filename.rad` -> auto-resolves snapshot in hf_cache/hub/
+#     - `hf:owner/repo`              -> resolves single .rad or snapshot dir
+#     - `hf_hub:relative/path`       -> /models/relative/path
+#     - `/models/...`                -> verified under hf_cache/hub/
 # =============================================================================
 models:
   qwen4-35b-a3b-gguf:

@@ -9,6 +9,21 @@ config schema evolve; `1.0.0` once declared stable).
 ## [Unreleased]
 
 ### Added
+- **HF-only model downloads & guided missing-model workflow (#76)**:
+  - All Radiance and llama.cpp models are resolved strictly from `<hf_cache>/hub` and downloaded
+    solely via the `hf` CLI (`hf download --cache-dir <hf_cache>/hub`); containers mount the HF
+    cache read-only (`:ro`) with `HF_HUB_OFFLINE=1` so neither engine can download weights
+    internally.
+  - Added managed background `hf` downloads (`start_managed_hf_download` / detached worker) with
+    active-job deduplication, `status` visibility, and atomic deferred updates of `presets.ini` and
+    `radiance.yaml` only once a download finishes with exit code `0` (failed downloads leave
+    generated configs untouched, and container `start`/`stop`/`restart` remain usable while
+    downloads run).
+  - Interactive missing-model flow on `use`, `start`, `create`, and `load`: warns when a model is
+    absent from `<hf_cache>/hub`, offers starting a background `hf` download, and—regardless of
+    that answer—offers starting/loading an available cached model or engine (or exits gracefully
+    if declined). Added `--download-missing` and `--no-download` flags, plus warn-and-omit default
+    behavior on `config render` with optional `--download-missing`.
 - **arXiv working-paper `text` benchmark (#63)**: upgraded `tests/benchmark/` with a standard
   arXiv-style LaTeX template (`pipeline/arxiv.tex`, author `Donald DUCK`, `McDuck University,
   Duckburg`, current date, domain-matched arXiv category) using UTF-8 `biblatex` + `biber` and
@@ -20,6 +35,12 @@ config schema evolve; `1.0.0` once declared stable).
   `figure-reviewer` visual review loop for Graphviz diagrams, multimodal vision detection /
   `--vision` (`"input": ["text", "image"]`), and online scholarly lookup for `text` (`--offline`
   override).
+
+### Fixed
+- **Prevented engine-internal model downloads (#76)**: removed the raw HF `owner/repo` fallback in
+  `resolve_hf_model_path()` / `radiance.yaml`, and resolved llama.cpp `hf-repo` / `hf-file` /
+  `hf-repo-draft` entries (including multi-shard GGUF completeness verification) to local
+  `/root/.cache/huggingface/hub/...` `model` paths in `presets.ini` instead of emitting `hf-repo`.
 
 ## [0.2.1] - 2026-12-14
 

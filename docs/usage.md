@@ -60,18 +60,19 @@ On the first interactive TTY invocation of `use`, `create`, `start`, `config ren
 
 ### Jinja2 Rendering & Hardware Overrides
 
-- **`presets.ini`** (`~/.cache/huggingface/presets.ini`): Written with a do-not-edit banner. **Mtime guard**: skipped if `mtime(presets.ini) >= mtime(models-config.yaml)` unless `--force-render`, `config render --force`, or `--parallel` is passed.
+- **`presets.ini`** (`~/.cache/huggingface/presets.ini`): Written atomically with a do-not-edit banner. Resolves `hf-repo` entries (including quant tags and multi-shard GGUF files) strictly to cached files under `/root/.cache/huggingface/hub/...` and omits uncached models so `llama-server` never downloads weights internally. **Mtime guard**: skipped if `mtime(presets.ini) >= mtime(models-config.yaml)` unless `--force-render`, `config render --force`, or `--parallel` is passed.
 - **`llama-webui.json`** (`~/.config/llama-handler/generated/llama-webui.json`): Rendered when `llama.webui:` is set in `models-config.yaml` (or imported via `llama-handler config import-webui <file.json>`), bind-mounted read-only at `/etc/llama-handler/llama-webui.json`, and passed to `llama-server` via `--webui-config-file`.
-- **`radiance.yaml`** (`~/.config/llama-handler/generated/radiance.yaml`): Mounted read-only at `/etc/radiance/radiance.yaml`. Model path shorthands:
-  - `hf:<owner>/<repo>:<file>` / `hf:<owner>/<repo>` → resolves latest snapshot under `hf_cache/hub/models--...` to `/models/...`
-  - `hf_hub:<rel>` → `/models/<rel>` · `/models/...` → verbatim
+- **`radiance.yaml`** (`~/.config/llama-handler/generated/radiance.yaml`): Written atomically and mounted read-only at `/etc/radiance/radiance.yaml`. Model path shorthands:
+  - `hf:<owner>/<repo>:<file>` / `hf:<owner>/<repo>` → resolves latest snapshot under `hf_cache/hub/models--...` to `/models/...` (omitted with a warning if not cached; never emits raw HF repo IDs)
+  - `hf_hub:<rel>` → `/models/<rel>` · `/models/...` → verified under `hf_cache/hub`
+- **HF-only downloads & deferred config updates**: Containers mount `<hf_cache>` read-only with `HF_HUB_OFFLINE=1` so neither Radiance nor llama.cpp downloads models internally. When `use`, `start`, `create`, or `load` encounters an uncached model, `llama-handler` warns, offers to start a detached background `hf download --cache-dir <hf_cache>/hub`, and—regardless of that answer—offers starting an alternative cached model/engine. While downloads run, container `start`/`stop`/`restart` keep working normally; `radiance.yaml` and `presets.ini` are updated automatically only once a download succeeds.
 - **Profile overrides** (`profiles.<r9700|strix-halo|generic>` under `llama`, `radiance`, or per-model blocks; `null` deletes a key). On `strix-halo` (unified memory): strips llama `override-tensor`, collapses Radiance `placement: expert_tiered` → `vram`, drops `prefix-cache-mib`, and injects ROCm UMA env vars (`HSA_ENABLE_SDMA=0`, `GPU_MAX_HEAP_SIZE=100`, `GPU_MAX_ALLOC_PERCENT=100`, `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`).
 
 ## Commands
 
 ### Container Lifecycle
 
-Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu INDEX` (Radiance), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--no-webui` (llama; also configurable via `llama.no_webui: true`), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`.
+Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu INDEX` (Radiance), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--no-webui` (llama; also configurable via `llama.no_webui: true`), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`, `--download-missing`, `--no-download`.
 
 | Command | Behavior |
 |---|---|
@@ -83,7 +84,7 @@ Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default 
 | `remove` (`rm`) `<target>` | `<runtime> rm -f <container>`. |
 | `logs <target> [--tail N] [-f]` | Shows last `N` lines (default `50`) or streams with `-f/--follow`. |
 | `update <target> [--reset-args]` | Pulls latest image, stops idle siblings, removes & recreates container. Replays saved podman `CreateCommand` (incl. absolute paths) unless `--reset-args` and warns on ignored rebuild-only flags; on Docker rebuilds from flags/config. |
-| `status` | Lists all 3 containers, runtime, published ports, live engine reachability, isolated Web UI URL, active/sleeping/parked models, and busy/idle count. |
+| `status` | Lists all 3 containers, runtime, published ports, live engine reachability, isolated Web UI URL, active/sleeping/parked models, busy/idle count, and any active background HF downloads. |
 | `open` (`ui`) `[--print]` | Opens (or prints) the active engine's Web UI using distinct loopback origins (`http://127.0.0.1:<port>/` for llama.cpp vs `http://localhost:<port>/` for Radiance) so browser caches / Service Workers never collide across engine switches. |
 | `hardware` (`hw`) `[--json]` | Prints detected AMD GPU profile, GFX target, VRAM/RAM, parallelism, and tuning notes. |
 
@@ -102,7 +103,7 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `models` (`list`, `ls`) `[--reload] [--json]` | Normalized model table (or raw JSON) from live server. |
 | `models --scan [--json]` | Offline scan of `<hf_cache>/hub/` classifying GGUF, RAD, and checkpoint repos. |
 | `models add <owner/repo> [--include PAT] [--revision REV]` | Verifies `hf` (or `huggingface-cli`) login, then launches detached background download into `<hf_cache>/hub` logging to `<hf_cache>/<owner>--<repo>.download.log`. |
-| `load <index\|id> [--no-wait] [--timeout S]` | Loads model (`/models/load` or `/admin/models/:id/load?wait=0`) and polls until `loaded`/`resident` (default timeout `180s`). |
+| `load <index\|id> [--no-wait] [--timeout S] [--download-missing\|--no-download]` | Loads model (`/models/load` or `/admin/models/:id/load?wait=0`) and polls until `loaded`/`resident` (default timeout `180s`). If `<id>` matches an uncached model in `models-config.yaml`, warns, offers a background `hf` download, and offers loading/switching to a cached alternative. |
 | `unload <index\|id> [--park] [--no-wait] [--timeout S]` | Unloads model (`--park` parks in host RAM on Radiance; default timeout `60s`). |
 | `reload [index\|id] [--force-render] [--no-wait] [--timeout S]` | Re-renders & reloads config on live server; with a target, cycles unload → reload → load (fails cleanly if model vanished from config). |
 | `parallel <N> [model]` | Radiance: live `POST /admin/max-in-flight` (or per-model). llama.cpp: re-renders `presets.ini` with `parallel = N` and reloads presets. |
@@ -113,7 +114,7 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 |---|---|
 | `config init [--force] [-y] [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]` | Writes skeleton `models-config.yaml` and runs memory reserve setup (unless `-y`/non-TTY). |
 | `config memory [-y] [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]` | Updates memory reserves in `models-config.yaml` preserving comments. |
-| `config render [--engine all\|llama\|radiance] [--parallel N] [--lan] [--force]` | Renders `presets.ini`, `llama-webui.json` (if configured), and/or `radiance.yaml` on demand. |
+| `config render [--engine all\|llama\|radiance] [--parallel N] [--lan] [--force] [--download-missing]` | Renders `presets.ini`, `llama-webui.json` (if configured), and/or `radiance.yaml` on demand; warns and omits uncached models without auto-downloading unless `--download-missing` is passed. |
 | `config import-webui <file.json>` | Imports an exported llama.cpp Web UI settings JSON into `llama.webui` in `models-config.yaml` and renders `llama-webui.json`. |
 | `config scan [--json]` | Alias for `models --scan`. |
 | `config show` | Prints resolved config paths, hardware profile, parallelism, VRAM/RAM reserves, effective container RAM cap, and configured models. |
@@ -129,7 +130,7 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `http_client.py` | Stdlib `http.client.HTTPConnection` JSON client (avoids server-side `TIME_WAIT`, handles transient resets/HTTP/JSON errors) |
 | `engines.py` | Unified llama.cpp & Radiance API adapters, live engine detection, busy/idle checks, status polling |
 | `container.py` | Runtime autodetection (`podman`/`docker`), TCP port/`TIME_WAIT` probe & wait, command builders, idle-gated switching |
-| `hf.py` | `hf` / `huggingface-cli` auth check and detached background downloads (`models add`) |
+| `hf.py` | `hf` / `huggingface-cli` auth check, detached & managed background downloads (`models add`, deduplication, active-job tracking, and deferred atomic config updates on completion) |
 | `metrics/` | Package: `records.py`, `identity.py`, `containers.py`, `redact.py`, `llama_logs.py`, `radiance_logs.py`, `parquet.py`, and `__init__.py` (`collect_metrics`) |
 | `cli/` | Package: `main.py` (argparse + entrypoint), `helpers.py`, `containers.py`, `models.py`, `config_cmd.py`, `metrics_cmd.py`, `hardware_cmd.py` |
 | `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |

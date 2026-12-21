@@ -6,7 +6,12 @@ import argparse
 import json
 from pathlib import Path
 
-from llama_handler.cli.helpers import _prepare_target_config
+from llama_handler.cli.containers import _use_target
+from llama_handler.cli.helpers import (
+    _maybe_load_config,
+    _prepare_target_config,
+    handle_missing_model_for_load,
+)
 from llama_handler.common import die
 from llama_handler.config import load_master_config, render_presets_ini, scan_hf_cache
 from llama_handler.container import preflight_port_and_engine
@@ -57,7 +62,7 @@ def cmd_models(args: argparse.Namespace) -> None:
     if args.reload:
         # Refresh generated config before asking the live server to reload it.
         target_hint = "radiance" if engine == "radiance" else "llama-rocm"
-        _prepare_target_config(target_hint, args)
+        _prepare_target_config(target_hint, args, warn_missing=True)
 
     raw = fetch_models_raw(args.host, eff_port, engine, reload_config=args.reload)
     if args.json:
@@ -116,10 +121,35 @@ def _cmd_models_scan(args: argparse.Namespace) -> None:
         print(f"{s.kind:<10}  {eng:<26}  {s.repo_id}{qnote}")
 
 
+def _find_live_model(models: list, selector: str):
+    for m in models:
+        if m.id == selector:
+            return m
+    if selector.isdigit():
+        idx = int(selector)
+        if 1 <= idx <= len(models):
+            return models[idx - 1]
+    return None
+
+
 def cmd_load(args: argparse.Namespace) -> None:
     eff_port, engine = _require_live_engine(args)
     models = normalize_models(fetch_models_raw(args.host, eff_port, engine), engine)
-    target = resolve_model(models, args.target)
+    target = _find_live_model(models, args.target)
+    if target is None:
+        cfg = _maybe_load_config(args, required=False)
+        if cfg is not None:
+            res = handle_missing_model_for_load(args.target, engine, models, cfg, args)
+            if res is not None:
+                if res.action == "exit_clean":
+                    return
+                if res.action == "switch_target" and res.target:
+                    _use_target(args, res.target, check_missing=False)
+                    return
+                if res.action == "load_model" and res.model_id:
+                    target = resolve_model(models, res.model_id)
+        if target is None:
+            target = resolve_model(models, args.target)
     if target.status in {"loaded", "resident"}:
         print(f"Already {target.status}: {target.id}")
         return
@@ -162,7 +192,12 @@ def cmd_reload(args: argparse.Namespace) -> None:
     eff_port, engine = _require_live_engine(args)
     # Re-render config from master YAML before reloading server.
     target_hint = "radiance" if engine == "radiance" else "llama-rocm"
-    _prepare_target_config(target_hint, args, force_render=getattr(args, "force_render", False))
+    _prepare_target_config(
+        target_hint,
+        args,
+        force_render=getattr(args, "force_render", False),
+        warn_missing=True,
+    )
 
     if not args.target:
         raw = fetch_models_raw(args.host, eff_port, engine, reload_config=True)

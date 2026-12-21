@@ -428,3 +428,278 @@ def test_package_version_matches_pyproject():
     match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
     assert match is not None
     assert __version__ == match.group(1)
+
+
+def _write_mixed_cache_config(tmp_path: Path, *, cache_gguf: bool = True, cache_rad: bool = False):
+    import yaml
+
+    hf_cache = tmp_path / "hf"
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "hardware": {
+                    "profile": "r9700",
+                    "parallel": 4,
+                    "min_vram_free_mib": 2048,
+                    "min_ram_free_mib": 16384,
+                    "max_llm_ram_mib": 32768,
+                },
+                "paths": {
+                    "hf_cache": str(hf_cache),
+                    "presets_file": "presets.ini",
+                    "radiance_config": str(rad_cfg),
+                },
+                "models": {
+                    "m-gguf": {
+                        "engines": ["llama-rocm", "llama-vulkan"],
+                        "llama": {
+                            "preset_name": "org/Test-GGUF:Q4_K_M",
+                            "hf-repo": "org/Test-GGUF:Q4_K_M",
+                        },
+                    },
+                    "m-rad": {
+                        "engines": ["radiance"],
+                        "radiance": {
+                            "id": "test-rad",
+                            "model": "hf:org/Test-Rad:model.rad",
+                        },
+                    },
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    if cache_gguf:
+        snap = hf_cache / "hub" / "models--org--Test-GGUF" / "snapshots" / "d1" / "Q4_K_M"
+        snap.mkdir(parents=True, exist_ok=True)
+        (hf_cache / "hub" / "models--org--Test-GGUF" / "refs").mkdir(parents=True, exist_ok=True)
+        (hf_cache / "hub" / "models--org--Test-GGUF" / "refs" / "main").write_text("d1\n")
+        (snap / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    if cache_rad:
+        snap = hf_cache / "hub" / "models--org--Test-Rad" / "snapshots" / "r1"
+        snap.mkdir(parents=True, exist_ok=True)
+        (hf_cache / "hub" / "models--org--Test-Rad" / "refs").mkdir(parents=True, exist_ok=True)
+        (hf_cache / "hub" / "models--org--Test-Rad" / "refs" / "main").write_text("r1\n")
+        (snap / "model.rad").write_bytes(b"RAD2")
+    return cfg_path, hf_cache, rad_cfg
+
+
+def test_missing_model_interactive_all_four_branches(tmp_path: Path, monkeypatch, capsys):
+    from llama_handler.config import load_master_config
+    from llama_handler.hf import DownloadJob
+
+    cfg_path, hf_cache, _ = _write_mixed_cache_config(tmp_path, cache_gguf=True, cache_rad=False)
+    cfg = load_master_config(cfg_path)
+    parser = build_parser()
+    args = parser.parse_args(["use", "radiance", "--config", str(cfg_path), "--hf-cache", str(hf_cache)])
+
+    dl_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def fake_managed_dl(repo, cache, *, include=None, **kw):
+        inc = tuple(include or ())
+        dl_calls.append((repo, inc))
+        return DownloadJob(
+            pid=7777,
+            repo=repo,
+            include=inc,
+            revision=None,
+            log_path=cache / "org--Test-Rad.download.log",
+            state_path=cache / ".llama-handler-downloads" / "org--Test-Rad.json",
+            status="running",
+            started_at="2026-12-21T00:00:00Z",
+        )
+
+    monkeypatch.setattr(helpers, "start_managed_hf_download", fake_managed_dl)
+    monkeypatch.setattr(helpers, "find_active_download", lambda *a, **kw: None)
+
+    # 1. Download=yes, Alternative=yes (pick option 1: llama-rocm)
+    ans1 = iter(["y", "1"])
+    res1 = helpers.handle_missing_models_for_target("radiance", cfg, args, input_fn=lambda _: next(ans1))
+    assert res1.action == "switch_target"
+    assert res1.target == "llama-rocm"
+    assert len(res1.downloads_started) == 1
+    assert dl_calls[-1] == ("org/Test-Rad", ("model.rad", "*/model.rad"))
+
+    # 2. Download=yes, Alternative=no -> keeps download running, exits cleanly
+    ans2 = iter(["y", ""])
+    res2 = helpers.handle_missing_models_for_target("radiance", cfg, args, input_fn=lambda _: next(ans2))
+    assert res2.action == "exit_clean"
+    assert len(res2.downloads_started) == 1
+    assert "will continue" in capsys.readouterr().out
+
+    # 3. Download=no, Alternative=yes -> no download spawned, switches to llama-rocm
+    dl_before = len(dl_calls)
+    ans3 = iter(["n", "1"])
+    res3 = helpers.handle_missing_models_for_target("radiance", cfg, args, input_fn=lambda _: next(ans3))
+    assert res3.action == "switch_target"
+    assert res3.target == "llama-rocm"
+    assert len(dl_calls) == dl_before
+
+    # 4. Download=no, Alternative=no -> exits gracefully without starting anything
+    ans4 = iter(["n", "n"])
+    res4 = helpers.handle_missing_models_for_target("radiance", cfg, args, input_fn=lambda _: next(ans4))
+    assert res4.action == "exit_clean"
+    assert len(dl_calls) == dl_before
+    assert "Exiting without starting 'radiance'" in capsys.readouterr().out
+
+
+def test_use_missing_model_exits_cleanly_without_stopping_siblings(tmp_path: Path, monkeypatch):
+    cfg_path, hf_cache, _ = _write_mixed_cache_config(tmp_path, cache_gguf=True, cache_rad=False)
+    stopped: list[str] = []
+    started: list[list[str]] = []
+
+    monkeypatch.setattr(helpers, "_is_interactive_tty", lambda: False)
+    monkeypatch.setattr(containers, "container_info", lambda name: None)
+    monkeypatch.setattr(containers, "stop_other_running_targets", lambda *a, **kw: stopped.append("stopped"))
+    monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: started.append(list(cmd)))
+
+    parser = build_parser()
+    args = parser.parse_args(["use", "radiance", "--config", str(cfg_path), "--hf-cache", str(hf_cache)])
+    cli.cmd_use(args)
+
+    # Zero cached radiance models + non-interactive -> exits gracefully without touching containers
+    assert stopped == []
+    assert started == []
+
+
+def test_config_render_omits_missing_and_optional_download_missing(tmp_path: Path, monkeypatch, capsys):
+    import yaml
+
+    from llama_handler.hf import DownloadJob
+
+    cfg_path, hf_cache, rad_cfg = _write_mixed_cache_config(tmp_path, cache_gguf=True, cache_rad=False)
+    dl_calls: list[str] = []
+
+    def fake_managed_dl(repo, cache, *, include=None, **kw):
+        dl_calls.append(repo)
+        return DownloadJob(
+            pid=8888,
+            repo=repo,
+            include=tuple(include or ()),
+            revision=None,
+            log_path=cache / "dl.log",
+            state_path=cache / "dl.json",
+            status="running",
+            started_at="2026-12-21T00:00:00Z",
+        )
+
+    monkeypatch.setattr(helpers, "start_managed_hf_download", fake_managed_dl)
+    monkeypatch.setattr(helpers, "_is_interactive_tty", lambda: False)
+
+    parser = build_parser()
+    # Default `config render`: warns and omits uncached model, NEVER auto-downloads
+    cli.cmd_config(
+        parser.parse_args(
+            ["config", "render", "--config", str(cfg_path), "--hf-cache", str(hf_cache), "--force"]
+        )
+    )
+    captured = capsys.readouterr()
+    assert dl_calls == []
+    assert "omitting uncached radiance model 'test-rad'" in captured.err
+    assert yaml.safe_load(rad_cfg.read_text(encoding="utf-8"))["models"] == {}
+
+    # With `--download-missing`: starts background download while keeping radiance.yaml clean until done
+    cli.cmd_config(
+        parser.parse_args(
+            [
+                "config",
+                "render",
+                "--config",
+                str(cfg_path),
+                "--hf-cache",
+                str(hf_cache),
+                "--force",
+                "--download-missing",
+            ]
+        )
+    )
+    assert dl_calls == ["org/Test-Rad"]
+    assert yaml.safe_load(rad_cfg.read_text(encoding="utf-8"))["models"] == {}
+
+
+def test_cmd_load_missing_model_offers_download_and_live_alternative(tmp_path: Path, monkeypatch):
+    from llama_handler.engines import ModelInfo
+    from llama_handler.hf import DownloadJob
+
+    cfg_path, hf_cache, _ = _write_mixed_cache_config(tmp_path, cache_gguf=True, cache_rad=False)
+    loaded: list[str] = []
+    dl_calls: list[str] = []
+
+    monkeypatch.setattr(models, "_require_live_engine", lambda args: (8080, "radiance"))
+    monkeypatch.setattr(models, "fetch_models_raw", lambda *a, **kw: [{"id": "cached-alt", "state": "cold"}])
+    monkeypatch.setattr(
+        models,
+        "normalize_models",
+        lambda raw, eng: [ModelInfo(id=m["id"], status=m["state"], engine=eng) for m in raw],
+    )
+    monkeypatch.setattr(
+        models,
+        "load_model",
+        lambda h, p, eng, mid, **kw: (loaded.append(mid), "resident")[1],
+    )
+    monkeypatch.setattr(helpers, "_is_interactive_tty", lambda: True)
+    monkeypatch.setattr(helpers, "find_active_download", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        helpers,
+        "start_managed_hf_download",
+        lambda repo, cache, **kw: (
+            dl_calls.append(repo),
+            DownloadJob(
+                pid=9191,
+                repo=repo,
+                include=(),
+                revision=None,
+                log_path=cache / "dl.log",
+                state_path=cache / "dl.json",
+                status="running",
+                started_at="2026-12-21T00:00:00Z",
+            ),
+        )[1],
+    )
+
+    # User asks to load uncached `test-rad`, answers y to download, 1 to load `cached-alt` instead
+    answers = iter(["y", "1"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+
+    parser = build_parser()
+    args = parser.parse_args(["load", "test-rad", "--config", str(cfg_path), "--hf-cache", str(hf_cache)])
+    cli.cmd_load(args)
+
+    assert dl_calls == ["org/Test-Rad"]
+    assert loaded == ["cached-alt"]
+
+
+def test_status_displays_active_background_downloads(tmp_path: Path, monkeypatch, capsys):
+    from llama_handler.cli import hardware_cmd
+    from llama_handler.hf import DownloadJob
+
+    monkeypatch.setattr(hardware_cmd, "get_runtime", lambda: "podman")
+    monkeypatch.setattr(hardware_cmd, "container_info", lambda name: None)
+    monkeypatch.setattr(hardware_cmd, "preflight_port_and_engine", lambda h, p: (8080, None))
+    monkeypatch.setattr(
+        hardware_cmd,
+        "list_active_downloads",
+        lambda cache: [
+            DownloadJob(
+                pid=4321,
+                repo="org/Test-Rad",
+                include=("model.rad",),
+                revision=None,
+                log_path=cache / "org--Test-Rad.download.log",
+                state_path=cache / "org--Test-Rad.json",
+                status="running",
+                started_at="2026-12-21T00:00:00Z",
+            )
+        ],
+    )
+
+    parser = build_parser()
+    cli.cmd_status(parser.parse_args(["status", "--hf-cache", str(tmp_path)]))
+    out = capsys.readouterr().out
+    assert "Background HF downloads (1 active):" in out
+    assert "PID 4321" in out
+    assert "org/Test-Rad" in out

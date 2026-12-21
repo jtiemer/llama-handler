@@ -63,6 +63,7 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 ## Shipped Milestones
 
 ### Unreleased (post-`v0.2.1`)
+- [x] HF-only model downloads & strict cache resolution (#76): strict local `<hf_cache>/hub` resolution across Radiance (`/models/...`) and llama.cpp (`/root/.cache/huggingface/hub/...`, multi-shard GGUF completeness checks), read-only cache mounts + `HF_HUB_OFFLINE=1`, interactive missing-model prompt (background `hf` download + cached model/engine alternatives + graceful exit), deferred atomic config updates on download completion, `status` download visibility, and `config render` warn-and-omit (`--download-missing`).
 - [x] arXiv working-paper `text` benchmark (#63): Quarto (`main.qmd` includes) / Pandoc + LuaLaTeX + `biblatex`/`biber` arXiv template (`Donald DUCK`, `McDuck University, Duckburg`), numbered & captioned tables (below, scaled/landscape), code listings, equations, styled Graphviz-to-PDF illustrations, `literature-researcher` (`bib/*.bib` with `annote` → `references.bib`) + compulsory `figure-reviewer` visual review loop, and `--vision`/`--offline` support.
 
 ### `v0.2.1` (2026-12-14)
