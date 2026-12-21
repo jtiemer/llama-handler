@@ -27,6 +27,8 @@ def test_build_llama_rocm_strix_halo_injects_unified_env(tmp_path: Path):
     assert "HSA_ENABLE_SDMA=0" in cmd
     assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY=1" in cmd
     assert "127.0.0.1:8080:8080" in cmd
+    assert "HF_HUB_OFFLINE=1" in cmd
+    assert f"{tmp_path.resolve()}:/root/.cache/huggingface:ro" in cmd
     # --extra with spaces is shlex.split cleanly
     assert "--ctx-size" in cmd and "4096" in cmd
 
@@ -45,6 +47,8 @@ def test_build_radiance_create_cmd_loopback_and_lan_guard(tmp_path: Path, monkey
     )
     assert "--network" in cmd and "host" in cmd
     assert "--ulimit" in cmd and "memlock=-1" in cmd
+    assert "HF_HUB_OFFLINE=1" in cmd
+    assert f"{(tmp_path / 'hub').resolve()}:/models:ro" in cmd
     assert any(a.startswith("seccomp=") and a.endswith("seccomp-radiance.json") for a in cmd)
     assert "RADIANCE_API_KEY" not in cmd
 

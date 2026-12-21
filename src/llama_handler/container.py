@@ -371,8 +371,10 @@ def build_llama_create_cmd(
 
     cmd.extend(
         [
+            "-e",
+            "HF_HUB_OFFLINE=1",
             "-v",
-            f"{cache_path}:/root/.cache/huggingface",
+            f"{cache_path}:/root/.cache/huggingface:ro",
             "-p",
             f"{port}:8080" if lan else f"127.0.0.1:{port}:8080",
             cfg["image"],
@@ -504,8 +506,11 @@ def build_radiance_create_cmd(
     # Mount HF hub cache read-only at /models (relative symlinks inside hub/ stay valid).
     # Mount generated radiance.yaml read-only at /etc/radiance/radiance.yaml.
     # Mount bundled chat templates read-only at /chat-templates.
+    # Keep HF_HUB_OFFLINE=1 so Radiance never downloads weights internally.
     cmd.extend(
         [
+            "-e",
+            "HF_HUB_OFFLINE=1",
             "-v",
             f"{hub_path}:/models:ro",
             "-v",

@@ -160,6 +160,16 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         default=None,
         help="Post-start /health gate timeout in seconds (default: 30s llama, 45s radiance)",
     )
+    p.add_argument(
+        "--download-missing",
+        action="store_true",
+        help="Start background hf downloads for missing models without prompting",
+    )
+    p.add_argument(
+        "--no-download",
+        action="store_true",
+        help="Do not prompt to download missing models via hf CLI",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -367,6 +377,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_load.add_argument("target", help="Model number (from `models`) or exact model ID")
     p_load.add_argument("--no-wait", action="store_true", help="Return immediately without waiting for load")
     p_load.add_argument("--timeout", type=float, default=180.0, help="Wait timeout in seconds (default: 180)")
+    p_load.add_argument(
+        "--download-missing",
+        action="store_true",
+        help="Start background hf download without prompting if the model is not cached",
+    )
+    p_load.add_argument(
+        "--no-download",
+        action="store_true",
+        help="Do not prompt to download if the model is not cached",
+    )
     p_load.set_defaults(func=cmd_load)
 
     p_unload = sub.add_parser(
@@ -481,6 +501,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg_render.add_argument("--lan", action="store_true", help="Render Radiance server.host as 0.0.0.0")
     p_cfg_render.add_argument(
         "--force", action="store_true", help="Overwrite even if target is newer than master YAML"
+    )
+    p_cfg_render.add_argument(
+        "--download-missing",
+        action="store_true",
+        help="Start background hf downloads for configured models missing from HF cache",
     )
     p_cfg_render.set_defaults(func=cmd_config)
 

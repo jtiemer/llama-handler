@@ -12,6 +12,7 @@ from llama_handler.cli.helpers import (
     _health_timeout_for,
     _maybe_load_config,
     _prepare_target_config,
+    handle_missing_models_for_target,
 )
 from llama_handler.common import DEFAULT_PORT, TARGETS, die, resolve_target, run_cmd
 from llama_handler.config import get_llama_no_webui, get_llama_webui_settings, get_radiance_image
@@ -35,13 +36,21 @@ from llama_handler.engines import (
 from llama_handler.hardware import DEFAULT_MIN_VRAM_FREE_MIB, detect_hardware
 
 
-def _do_create(args: argparse.Namespace, target: str) -> None:
+def _do_create(args: argparse.Namespace, target: str, *, check_missing: bool = True) -> None:
     _ensure_first_run_memory_setup(args)
     tcfg = TARGETS[target]
     name = tcfg["container"]
     cfg, generated_path = _prepare_target_config(
         target, args, force_render=getattr(args, "force_render", False)
     )
+
+    if check_missing and cfg is not None:
+        res = handle_missing_models_for_target(target, cfg, args)
+        if res.action == "exit_clean":
+            return
+        if res.action == "switch_target" and res.target:
+            _use_target(args, res.target, check_missing=False)
+            return
 
     if container_exists(name):
         if not args.replace:
@@ -143,16 +152,14 @@ def cmd_create(args: argparse.Namespace) -> None:
     _do_create(args, target)
 
 
-def cmd_use(args: argparse.Namespace) -> None:
-    """One-command engine switcher: stop other engines if idle, start (or create) target."""
-    _ensure_first_run_memory_setup(args)
-    target = resolve_target(args.target)
+def _use_target(args: argparse.Namespace, target: str, *, check_missing: bool = True) -> None:
+    """Switch to `target`: handle missing models, stop other engines if idle, start or create."""
     tcfg = TARGETS[target]
     name = tcfg["container"]
     info = container_info(name)
 
     # Always refresh generated config (respecting presets.ini mtime guard unless --parallel/--force-render).
-    _prepare_target_config(target, args, force_render=getattr(args, "force_render", False))
+    cfg, _ = _prepare_target_config(target, args, force_render=getattr(args, "force_render", False))
 
     if info and info.get("State", {}).get("Running") and not getattr(args, "replace", False):
         # Already running! If --parallel was explicitly passed on Radiance, apply live.
@@ -164,8 +171,16 @@ def cmd_use(args: argparse.Namespace) -> None:
             print(f"'{name}' ({target}) is already running on http://{args.host}:{eff_port}.")
         return
 
+    if check_missing and cfg is not None:
+        res = handle_missing_models_for_target(target, cfg, args)
+        if res.action == "exit_clean":
+            return
+        if res.action == "switch_target" and res.target:
+            _use_target(args, res.target, check_missing=False)
+            return
+
     if not info or getattr(args, "replace", False):
-        _do_create(args, target)
+        _do_create(args, target, check_missing=False)
         return
 
     # Container exists but is stopped: stop any other running engine (idle-gated), then start.
@@ -177,6 +192,13 @@ def cmd_use(args: argparse.Namespace) -> None:
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
 
 
+def cmd_use(args: argparse.Namespace) -> None:
+    """One-command engine switcher: stop other engines if idle, start (or create) target."""
+    _ensure_first_run_memory_setup(args)
+    target = resolve_target(args.target)
+    _use_target(args, target, check_missing=True)
+
+
 def cmd_start(args: argparse.Namespace) -> None:
     """Start target container (stopping other engines if idle; auto-creating if missing when --create)."""
     _ensure_first_run_memory_setup(args)
@@ -185,11 +207,19 @@ def cmd_start(args: argparse.Namespace) -> None:
     info = container_info(name)
     if not info:
         if getattr(args, "auto_create", True):
-            _do_create(args, target)
+            _do_create(args, target, check_missing=True)
             return
         die(f"container '{name}' does not exist; run `llama-handler create {target}` or `use {target}` first")
 
-    _prepare_target_config(target, args)
+    cfg, _ = _prepare_target_config(target, args)
+    if cfg is not None:
+        res = handle_missing_models_for_target(target, cfg, args)
+        if res.action == "exit_clean":
+            return
+        if res.action == "switch_target" and res.target:
+            _use_target(args, res.target, check_missing=False)
+            return
+
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
     eff_port = (host_ports_from_info(info) or [args.port])[0]
     wait_for_port_free(args.host, eff_port)
@@ -223,7 +253,7 @@ def cmd_restart(args: argparse.Namespace) -> None:
     info = container_info(name)
     if not info:
         die(f"container '{name}' does not exist; run `llama-handler create {target}` first")
-    _prepare_target_config(target, args)
+    _prepare_target_config(target, args, warn_missing=True)
     if info.get("State", {}).get("Running") and not getattr(args, "force", False):
         eff_port = (host_ports_from_info(info) or [args.port])[0]
         busy = check_engine_busy(args.host, eff_port, tcfg["engine"])

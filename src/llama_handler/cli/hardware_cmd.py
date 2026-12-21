@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import webbrowser
+from pathlib import Path
 
 from llama_handler import __version__
 from llama_handler.cli.helpers import _maybe_load_config
@@ -23,6 +24,7 @@ from llama_handler.engines import (
     normalize_models,
 )
 from llama_handler.hardware import detect_hardware, profile_as_dict
+from llama_handler.hf import list_active_downloads
 from llama_handler.http_client import api_url
 
 
@@ -122,26 +124,39 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(f"\nServer ({api_url(args.host, eff_port, '')}):")
     if engine is None:
         print("  unreachable")
-        return
+    else:
+        raw = fetch_models_raw(args.host, eff_port, engine)
+        models = normalize_models(raw, engine)
+        active_states = {"loaded", "resident"}
+        warm_states = {"sleeping", "parked"}
+        active = [m.id for m in models if m.status in active_states]
+        warm = [m for m in models if m.status in warm_states]
+        busy = check_engine_busy(args.host, eff_port, engine)
 
-    raw = fetch_models_raw(args.host, eff_port, engine)
-    models = normalize_models(raw, engine)
-    active_states = {"loaded", "resident"}
-    warm_states = {"sleeping", "parked"}
-    active = [m.id for m in models if m.status in active_states]
-    warm = [m for m in models if m.status in warm_states]
-    busy = check_engine_busy(args.host, eff_port, engine)
+        busy_str = f", BUSY ({busy.in_flight} in-flight)" if busy.busy else ", idle"
+        warm_str = f", {len(warm)} sleeping/parked" if warm else ""
+        print(
+            f"  reachable [{engine}] ({len(models)} models available, "
+            f"{len(active)} active{warm_str}{busy_str})"
+        )
+        print(f"  web UI:   {engine_webui_url(args.host, eff_port, engine)}")
+        for mid in active:
+            print(f"  active:   {mid}")
+        for m in warm:
+            print(f"  {m.status:<8}: {m.id}")
 
-    busy_str = f", BUSY ({busy.in_flight} in-flight)" if busy.busy else ", idle"
-    warm_str = f", {len(warm)} sleeping/parked" if warm else ""
-    print(
-        f"  reachable [{engine}] ({len(models)} models available, {len(active)} active{warm_str}{busy_str})"
+    hf_cache = (
+        Path(getattr(args, "hf_cache", "")).expanduser().resolve()
+        if getattr(args, "hf_cache", None)
+        else None
     )
-    print(f"  web UI:   {engine_webui_url(args.host, eff_port, engine)}")
-    for mid in active:
-        print(f"  active:   {mid}")
-    for m in warm:
-        print(f"  {m.status:<8}: {m.id}")
+    if hf_cache is not None:
+        active_dls = list_active_downloads(hf_cache)
+        if active_dls:
+            print(f"\nBackground HF downloads ({len(active_dls)} active):")
+            for job in active_dls:
+                inc = f" include={','.join(job.include)}" if job.include else ""
+                print(f"  PID {job.pid:<7}  {job.repo}{inc}  (log: {job.log_path})")
 
 
 def cmd_open(args: argparse.Namespace) -> None:

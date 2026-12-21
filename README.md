@@ -67,11 +67,20 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
   (`gpu-headroom-mib`, `host-headroom-mib`, `host-mib`), llama.cpp
   (`fit-target`, `--models-memory-margin`), and container `--memory`.
 - **`presets.ini`** (`~/.cache/huggingface/presets.ini`): Jinja2-rendered with
-  do-not-edit banner; skipped if newer than `models-config.yaml` unless
-  `--force-render` or `--parallel` is passed.
+  do-not-edit banner; resolves `hf-repo` entries strictly to cached local files
+  under `/root/.cache/huggingface/hub/...` (omitting uncached models so
+  `llama-server` never downloads weights internally). Skipped if newer than
+  `models-config.yaml` unless `--force-render` or `--parallel` is passed.
 - **`radiance.yaml`** (`~/.config/llama-handler/generated/radiance.yaml`):
-  Jinja2-rendered with `hf:<owner/repo>[:file]` snapshot paths resolved to
-  `/models/...` and hardware-profile overrides applied.
+  Jinja2-rendered with `hf:<owner/repo>[:file]` snapshot paths resolved strictly
+  to `/models/...` (omitting uncached models rather than falling back to raw
+  repo IDs) and hardware-profile overrides applied.
+- **HF-only model downloads**: All models live in `<hf_cache>/hub` and are
+  downloaded exclusively via the `hf` CLI. If a configured model is missing when
+  running `use`/`start`/`create`/`load`, `llama-handler` warns, offers a
+  background `hf` download (updating `radiance.yaml` and `presets.ini`
+  automatically once complete), and offers starting an alternative cached
+  model/engine while the download runs.
 
 ## Commands
 
@@ -79,10 +88,10 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 |---|---|
 | `capabilities` (`caps`, `help-all`) `[cmd]` | Generated CLI overview or full help for one command |
 | `hardware` (`hw`) `[--json]` | Detected AMD GPU profile (`r9700`, `strix-halo`, `generic`) |
-| `status` | Container states, published ports, active engine, isolated Web UI URL, loaded/sleeping models, busy/idle |
+| `status` | Container states, published ports, active engine, isolated Web UI URL, loaded/sleeping models, busy/idle, and active background HF downloads |
 | `open` (`ui`) `[--print]` | Open active engine's Web UI on an isolated loopback origin (`127.0.0.1` llama vs `localhost` Radiance) |
-| `use` (`switch`) `<target>` | Switch engine: stop idle sibling, create/start target, wait for `/health` |
-| `create <target>` | Create + start (`--replace`, `--parallel`, `--lan`, `--restart`, `--memory-margin`, `--max-ram-gb`, `--no-webui`, `--health-timeout`, `--gpu`, `--seccomp`, `--extra`) |
+| `use` (`switch`) `<target>` | Switch engine: handle missing models, stop idle sibling, create/start target, wait for `/health` |
+| `create <target>` | Create + start (`--replace`, `--parallel`, `--lan`, `--restart`, `--memory-margin`, `--max-ram-gb`, `--no-webui`, `--health-timeout`, `--gpu`, `--seccomp`, `--extra`, `--download-missing`, `--no-download`) |
 | `start` / `stop` / `restart` / `remove` (`rm`) | Container lifecycle (idle-checked; `--force` overrides; `start --no-create`) |
 | `logs <target> [--tail N] [-f]` | Tail or follow container logs |
 | `metrics [target] [--out DIR] [--full] [--json]` | Consolidated incremental (or `--full`) Parquet metrics + content-addressed config snapshots |
@@ -90,7 +99,7 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 | `models` (`list`, `ls`) | List active models (`--json`, `--reload`), `--scan` HF cache, or `models add <owner/repo> [--include] [--revision]` |
 | `load` / `unload` / `reload [target]` | Model lifecycle across llama.cpp & Radiance (`unload --park` parks in RAM on Radiance) |
 | `parallel <N> [model]` | Live `max-in-flight` on Radiance, or re-render + reload `presets.ini` on llama.cpp |
-| `config init\|memory\|render\|import-webui\|scan\|show` | Init skeleton, tune VRAM/RAM reserves, render configs, import llama Web UI JSON, scan HF cache, show resolved config |
+| `config init\|memory\|render\|import-webui\|scan\|show` | Init skeleton, tune VRAM/RAM reserves, render configs (warn-and-omit uncached models; `--download-missing`), import llama Web UI JSON, scan HF cache, show resolved config |
 
 Global flags usable **before or after** any subcommand: `--host`, `--port`,
 `--hf-cache`, `--preset-file`, `--config`, `--hardware-profile`, `--runtime`

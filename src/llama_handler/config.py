@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.resources
 import json
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +39,7 @@ from llama_handler.hardware import (
 LLAMA_ENGINES = {"llama-rocm", "llama-vulkan"}
 ALL_ENGINES = {"llama-rocm", "llama-vulkan", "radiance"}
 MEMORY_RESERVE_KEYS = ("min_vram_free_mib", "min_ram_free_mib", "max_llm_ram_mib")
+_GGUF_SHARD_RE = re.compile(r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE)
 
 
 @dataclass
@@ -48,6 +51,41 @@ class ScannedModel:
     engines: list[str]
     files: list[str]  # relative paths under hf_cache/hub/
     quant_tags: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class MissingModel:
+    """A configured model whose weights are not yet cached in `<hf_cache>/hub`."""
+
+    model_key: str
+    display_id: str
+    engine: str  # "radiance" | "llama"
+    engines: tuple[str, ...]
+    spec: str
+    repo_id: str | None
+    include: tuple[str, ...] = ()
+    reason: str = "not found in Hugging Face hub cache"
+
+
+@dataclass(frozen=True)
+class AvailableModel:
+    """A configured model verified present in `<hf_cache>/hub`."""
+
+    model_key: str
+    display_id: str
+    engine: str  # "radiance" | "llama"
+    engines: tuple[str, ...]
+    resolved_path: str
+
+
+@dataclass(frozen=True)
+class TargetModelCheck:
+    """Cache availability summary for all enabled models belonging to one target."""
+
+    target: str  # "radiance" | "llama-rocm" | "llama-vulkan"
+    engine: str  # "radiance" | "llama"
+    available: list[AvailableModel]
+    missing: list[MissingModel]
 
 
 @dataclass
@@ -357,8 +395,264 @@ def _merge_profile_overrides(
     return merged
 
 
-def build_presets_context(cfg: MasterConfig) -> dict[str, Any]:
-    """Assemble template context for `presets.ini.j2`."""
+def _atomic_write_text(target: Path, content: str) -> None:
+    """Atomically write UTF-8 text to `target` via a sibling temporary file."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def format_models_add_command(missing: MissingModel) -> str:
+    """Return an actionable `llama-handler models add ...` command string for a missing model."""
+    if not missing.repo_id:
+        return f"# verify local file in HF cache for '{missing.display_id}' ({missing.spec})"
+    parts = ["llama-handler", "models", "add", missing.repo_id]
+    for pat in missing.include:
+        parts.extend(["--include", f"'{pat}'"])
+    return " ".join(parts)
+
+
+def _hf_file_include_patterns(subfile: str) -> tuple[str, ...]:
+    cleaned = subfile.strip().lstrip("/")
+    if not cleaned:
+        return ()
+    if "/" in cleaned:
+        return (cleaned,)
+    return (cleaned, f"*/{cleaned}")
+
+
+def _parse_hf_repo_spec(spec: str) -> tuple[str | None, str | None]:
+    """Parse `owner/repo[:selector]` or `hf:owner/repo[:selector]` into `(repo_id, selector)`."""
+    cleaned = spec[len("hf:") :] if spec.startswith("hf:") else spec
+    if ":" in cleaned:
+        repo_id, selector = cleaned.split(":", 1)
+    else:
+        repo_id, selector = cleaned, None
+    repo_id = repo_id.strip()
+    selector = selector.strip() if selector is not None else None
+    if not repo_id or "/" not in repo_id or repo_id.startswith("/") or any(c.isspace() for c in repo_id):
+        return None, selector or None
+    return repo_id, selector or None
+
+
+def _verify_gguf_shards(chosen: Path) -> tuple[Path | None, str | None]:
+    """Verify a GGUF file exists and, if multi-shard, all shards are present; return first shard."""
+    if not chosen.is_file():
+        return None, f"cached file missing or broken symlink: {chosen.name}"
+    m = _GGUF_SHARD_RE.match(chosen.name)
+    if not m:
+        return chosen, None
+    prefix = m.group("prefix")
+    total = int(m.group("total"))
+    if total <= 1:
+        return chosen, None
+    present = 0
+    for idx in range(1, total + 1):
+        shard = chosen.parent / f"{prefix}-{idx:05d}-of-{total:05d}.gguf"
+        if shard.is_file():
+            present += 1
+    if present < total:
+        return None, f"incomplete GGUF shards ({present}/{total} present)"
+    first_shard = chosen.parent / f"{prefix}-00001-of-{total:05d}.gguf"
+    return (first_shard if first_shard.is_file() else chosen), None
+
+
+def _find_gguf_in_snapshot(snap: Path, selector: str | None) -> tuple[Path | None, str | None]:
+    """Locate a cached GGUF file in `snap` matching optional filename or quant tag."""
+    ggufs = [f for f in sorted(snap.rglob("*.gguf")) if "mmproj" not in f.name.lower()]
+    if not ggufs:
+        return None, "no GGUF files found in cached snapshot"
+
+    candidates: list[Path] = []
+    if selector:
+        sel = selector.strip().lstrip("/")
+        if sel.lower().endswith(".gguf"):
+            direct = snap / sel
+            if direct.is_file():
+                candidates = [direct]
+            else:
+                candidates = [f for f in ggufs if f.name.lower() == Path(sel).name.lower()]
+        else:
+            q_low = sel.lower()
+            # 1. Exact subdirectory name match (e.g. `UD-Q4_K_M/model.gguf`).
+            candidates = [f for f in ggufs if q_low in [p.lower() for p in f.relative_to(snap).parts[:-1]]]
+            # 2. Token-boundary filename match (avoids `Q4_K_M` matching `UD-Q4_K_M` when both exist).
+            if not candidates:
+                tok_re = re.compile(rf"(?:^|[-_.]){re.escape(sel)}(?:[-_.]|\.gguf$)", re.IGNORECASE)
+                candidates = [f for f in ggufs if tok_re.search(f.name)]
+            # 3. Substring fallback.
+            if not candidates:
+                candidates = [f for f in ggufs if q_low in f.name.lower()]
+        if not candidates:
+            return None, f"quant/file '{selector}' not found in cached snapshot"
+    else:
+        candidates = ggufs
+
+    return _verify_gguf_shards(candidates[0])
+
+
+def _resolve_llama_model_entry(
+    hf_cache: Path,
+    opts: dict[str, Any],
+) -> tuple[str | None, str, str | None, tuple[str, ...], str]:
+    """Resolve a llama.cpp model config to a container-local `/root/.cache/huggingface/hub/...` path.
+
+    Returns `(resolved_container_path, raw_spec, repo_id, include_patterns, reason)`.
+    Never falls back to `hf-repo` so `llama-server` cannot perform internal downloads.
+    """
+    hub_dir = hf_cache / "hub"
+    hf_repo = opts.get("hf-repo")
+    hf_file = str(opts["hf-file"]).strip() if opts.get("hf-file") else None
+
+    if hf_repo:
+        spec = str(hf_repo).strip()
+        repo_id, tag_or_file = _parse_hf_repo_spec(spec)
+        selector = hf_file or tag_or_file
+        if hf_file:
+            include = _hf_file_include_patterns(hf_file)
+        elif tag_or_file and tag_or_file.lower().endswith(".gguf"):
+            include = _hf_file_include_patterns(tag_or_file)
+        elif tag_or_file:
+            include = (f"*{tag_or_file}*.gguf",)
+        else:
+            include = ()
+
+        if not repo_id:
+            return None, spec, None, include, f"invalid hf-repo spec '{spec}'"
+
+        snap = _resolve_hf_snapshot(hub_dir, repo_id)
+        if snap is None:
+            return None, spec, repo_id, include, "not found in Hugging Face hub cache"
+        chosen, err = _find_gguf_in_snapshot(snap, selector)
+        if chosen is None:
+            return None, spec, repo_id, include, err or "matching GGUF not cached"
+        rel = chosen.relative_to(hub_dir).as_posix()
+        return f"/root/.cache/huggingface/hub/{rel}", spec, repo_id, include, ""
+
+    if opts.get("model"):
+        spec = str(opts["model"]).strip()
+        if spec.startswith("hf:"):
+            repo_id, subfile = _parse_hf_repo_spec(spec)
+            include = (
+                _hf_file_include_patterns(subfile)
+                if subfile and subfile.lower().endswith(".gguf")
+                else ((f"*{subfile}*.gguf",) if subfile else ())
+            )
+            if not repo_id:
+                return None, spec, None, include, f"invalid hf model spec '{spec}'"
+            snap = _resolve_hf_snapshot(hub_dir, repo_id)
+            if snap is None:
+                return None, spec, repo_id, include, "not found in Hugging Face hub cache"
+            chosen, err = _find_gguf_in_snapshot(snap, subfile)
+            if chosen is None:
+                return None, spec, repo_id, include, err or "matching GGUF not cached"
+            rel = chosen.relative_to(hub_dir).as_posix()
+            return f"/root/.cache/huggingface/hub/{rel}", spec, repo_id, include, ""
+        if spec.startswith("hf_hub:"):
+            rel = spec[len("hf_hub:") :].lstrip("/")
+            host_file = hub_dir / rel
+            chosen, err = _verify_gguf_shards(host_file)
+            if chosen is None:
+                return None, spec, None, (), err or f"not found in {hub_dir}"
+            return (
+                f"/root/.cache/huggingface/hub/{chosen.relative_to(hub_dir).as_posix()}",
+                spec,
+                None,
+                (),
+                "",
+            )
+        prefix = "/root/.cache/huggingface/hub/"
+        if spec.startswith(prefix):
+            rel = spec[len(prefix) :].lstrip("/")
+            host_file = hub_dir / rel
+            chosen, err = _verify_gguf_shards(host_file)
+            if chosen is None:
+                return None, spec, None, (), err or f"not found in {hub_dir}"
+            return f"{prefix}{chosen.relative_to(hub_dir).as_posix()}", spec, None, (), ""
+        # Direct custom path outside /root/.cache/huggingface/hub/
+        return spec, spec, None, (), ""
+
+    return None, "", None, (), "no hf-repo or model path configured"
+
+
+def _resolve_radiance_model_entry(
+    hf_cache: Path,
+    spec: str,
+) -> tuple[str | None, str | None, tuple[str, ...], str]:
+    """Strictly resolve a Radiance `model` spec against `<hf_cache>/hub`.
+
+    Returns `(container_path_or_none, repo_id_or_none, include_patterns, reason)`.
+    Never returns a raw HF repo ID.
+    """
+    hub_dir = hf_cache / "hub"
+    spec = spec.strip()
+    if spec.startswith("hf:"):
+        repo_id, subfile = _parse_hf_repo_spec(spec)
+        include = _hf_file_include_patterns(subfile) if subfile else ()
+        if not repo_id:
+            return None, None, include, f"invalid hf model spec '{spec}'"
+        snap = _resolve_hf_snapshot(hub_dir, repo_id)
+        if snap is None:
+            return None, repo_id, include, "not found in Hugging Face hub cache"
+        rel_snap = snap.relative_to(hub_dir)
+        if subfile:
+            candidate = snap / subfile
+            if candidate.exists():
+                return f"/models/{(rel_snap / subfile).as_posix()}", repo_id, include, ""
+            matches = [m for m in sorted(snap.rglob(subfile)) if m.exists()]
+            if matches:
+                return f"/models/{matches[0].relative_to(hub_dir).as_posix()}", repo_id, include, ""
+            return None, repo_id, include, f"file '{subfile}' not found in cached snapshot"
+        rads = [r for r in sorted(snap.rglob("*.rad")) if r.is_file()]
+        if len(rads) == 1:
+            return f"/models/{rads[0].relative_to(hub_dir).as_posix()}", repo_id, include, ""
+        # Directory checkpoint (e.g. safetensors + config.json) or multi-file snapshot
+        if any(snap.iterdir()):
+            return f"/models/{rel_snap.as_posix()}", repo_id, include, ""
+        return None, repo_id, include, "cached snapshot directory is empty"
+
+    if spec.startswith("/models/"):
+        rel = spec[len("/models/") :].lstrip("/")
+    elif spec.startswith("hf_hub:"):
+        rel = spec[len("hf_hub:") :].lstrip("/")
+    else:
+        rel = spec.lstrip("/")
+
+    host_path = hub_dir / rel
+    if host_path.exists():
+        return f"/models/{rel}", None, (), ""
+    return None, None, (), f"path '{rel}' not found in {hub_dir}"
+
+
+def build_presets_context(
+    cfg: MasterConfig,
+    *,
+    missing_out: list[MissingModel] | None = None,
+) -> dict[str, Any]:
+    """Assemble template context for `presets.ini.j2`.
+
+    Resolves all llama.cpp models strictly to cached files under
+    `/root/.cache/huggingface/hub/...` and omits uncached models so `llama-server`
+    never triggers engine-internal downloads.
+    """
     llama_cfg = cfg.raw.get("llama") or {}
     raw_defaults = dict(llama_cfg.get("defaults") or {})
     raw_defaults = _merge_profile_overrides(raw_defaults, llama_cfg.get("profiles"), cfg.hardware.name)
@@ -395,6 +689,58 @@ def build_presets_context(cfg: MasterConfig) -> dict[str, Any]:
         }
         opts = _merge_profile_overrides(opts, llama_block.get("profiles"), cfg.hardware.name)
 
+        target_engines = tuple(sorted(engines & LLAMA_ENGINES)) if engines else tuple(sorted(LLAMA_ENGINES))
+        resolved_model, raw_spec, repo_id, include_pats, reason = _resolve_llama_model_entry(
+            cfg.hf_cache, opts
+        )
+        if resolved_model is None:
+            if missing_out is not None:
+                missing_out.append(
+                    MissingModel(
+                        model_key=str(model_key),
+                        display_id=section_name,
+                        engine="llama",
+                        engines=target_engines,
+                        spec=raw_spec,
+                        repo_id=repo_id,
+                        include=include_pats,
+                        reason=reason,
+                    )
+                )
+            continue
+
+        # Also resolve optional draft model (`hf-repo-draft`) strictly from HF cache.
+        if opts.get("hf-repo-draft"):
+            draft_opts = {"hf-repo": opts["hf-repo-draft"]}
+            if opts.get("hf-file-draft"):
+                draft_opts["hf-file"] = opts["hf-file-draft"]
+            draft_path, draft_spec, draft_repo, draft_inc, draft_reason = _resolve_llama_model_entry(
+                cfg.hf_cache, draft_opts
+            )
+            if draft_path is None:
+                if missing_out is not None:
+                    missing_out.append(
+                        MissingModel(
+                            model_key=str(model_key),
+                            display_id=f"{section_name} (draft)",
+                            engine="llama",
+                            engines=target_engines,
+                            spec=draft_spec,
+                            repo_id=draft_repo,
+                            include=draft_inc,
+                            reason=f"draft model: {draft_reason}",
+                        )
+                    )
+                continue
+            opts["model-draft"] = draft_path
+            opts.pop("hf-repo-draft", None)
+            opts.pop("hf-file-draft", None)
+
+        # Replace hf-repo / hf-file with resolved local model path so llama-server never downloads.
+        opts["model"] = resolved_model
+        opts.pop("hf-repo", None)
+        opts.pop("hf-file", None)
+
         # On unified-memory APUs (Strix Halo), CPU tensor overrides copy RAM to RAM
         # and hurt performance; strip unless the profile block explicitly re-set it.
         if cfg.hardware.unified_memory:
@@ -429,6 +775,8 @@ def render_presets_ini(
     *,
     force: bool = False,
     parallel_forced: bool = False,
+    missing_out: list[MissingModel] | None = None,
+    warn_missing: bool = False,
 ) -> tuple[Path, bool]:
     """Render `presets.ini` via Jinja2 into the mounted HF cache directory.
 
@@ -439,10 +787,22 @@ def render_presets_ini(
     Returns `(output_path, was_written)`.
     """
     target = cfg.presets_path
+    missing_local: list[MissingModel] = []
     if not force and not parallel_forced and _is_target_newer(target, cfg.path):
+        if missing_out is not None or warn_missing:
+            build_presets_context(cfg, missing_out=missing_local)
+            if missing_out is not None:
+                missing_out.extend(missing_local)
+            if warn_missing:
+                _warn_missing_models(missing_local, cfg.hf_cache)
         return target, False
 
-    ctx = build_presets_context(cfg)
+    ctx = build_presets_context(cfg, missing_out=missing_local)
+    if missing_out is not None:
+        missing_out.extend(missing_local)
+    if warn_missing:
+        _warn_missing_models(missing_local, cfg.hf_cache)
+
     if parallel_forced:
         # When the user explicitly passes `--parallel N` at CLI time, apply it
         # across every section too so per-model `parallel` doesn't hide the flag.
@@ -453,8 +813,7 @@ def render_presets_ini(
     tmpl = _load_template("presets.ini.j2")
     rendered = tmpl.render(**ctx)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(rendered, encoding="utf-8")
+    _atomic_write_text(target, rendered)
     return target, True
 
 
@@ -503,8 +862,7 @@ def render_llama_webui_json(
         except OSError:
             pass
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(rendered, encoding="utf-8")
+    _atomic_write_text(target, rendered)
     return target, True
 
 
@@ -575,7 +933,18 @@ def save_llama_webui_to_yaml(path: Path, webui: dict[str, Any]) -> None:
     path.write_text("".join(lines[:llama_start] + new_block + lines[llama_end:]), encoding="utf-8")
 
 
-def resolve_hf_model_path(hf_cache: Path, relative_or_repo: str) -> str:
+def _warn_missing_models(missing: list[MissingModel], hf_cache: Path) -> None:
+    """Emit clear stderr warnings for models omitted because they are not in `<hf_cache>/hub`."""
+    for m in missing:
+        hint = f"  -> {format_models_add_command(m)}" if m.repo_id else ""
+        print(
+            f"Warning: omitting uncached {m.engine} model '{m.display_id}' "
+            f"({m.reason}; cache: {hf_cache / 'hub'}).{hint}",
+            file=sys.stderr,
+        )
+
+
+def resolve_hf_model_path(hf_cache: Path, relative_or_repo: str) -> str | None:
     """Resolve a Radiance `model` spec to a `/models/...` path inside the container.
 
     Supported specs in `models-config.yaml`:
@@ -583,9 +952,13 @@ def resolve_hf_model_path(hf_cache: Path, relative_or_repo: str) -> str:
       - `hf_hub:<relative path under hf_cache/hub>` -> `/models/<rel>`.
       - `hf:<owner/repo>:<filename>` -> resolves latest snapshot under
         `hf_cache/hub/models--<owner>--<repo>/snapshots/<rev>/<filename>`
-        into `/models/models--...`.
-      - `hf:<owner/repo>` -> resolves latest snapshot directory into `/models/models--...`.
+        into `/models/models--...`, or returns `None` if not cached.
+      - `hf:<owner/repo>` -> resolves latest snapshot file/dir into `/models/models--...`,
+        or returns `None` if not cached.
       - Plain relative path -> `/models/<path>`.
+
+    Never falls back to returning a raw Hugging Face `owner/repo` ID (prevents
+    Radiance from performing container-internal downloads).
     """
     if relative_or_repo.startswith("/models/"):
         return relative_or_repo
@@ -593,30 +966,8 @@ def resolve_hf_model_path(hf_cache: Path, relative_or_repo: str) -> str:
         rel = relative_or_repo[len("hf_hub:") :].lstrip("/")
         return f"/models/{rel}"
     if relative_or_repo.startswith("hf:"):
-        rest = relative_or_repo[len("hf:") :]
-        if ":" in rest:
-            repo_id, subfile = rest.split(":", 1)
-        else:
-            repo_id, subfile = rest, ""
-        snap = _resolve_hf_snapshot(hf_cache / "hub", repo_id)
-        if snap is not None:
-            rel_snap = snap.relative_to(hf_cache / "hub")
-            if subfile:
-                candidate = snap / subfile
-                if candidate.exists():
-                    return f"/models/{rel_snap / subfile}"
-                # Fallback: search by filename inside snapshot
-                matches = list(snap.rglob(subfile))
-                if matches:
-                    return f"/models/{matches[0].relative_to(hf_cache / 'hub')}"
-            else:
-                # If the snapshot has exactly one .rad file, pick it; else dir.
-                rads = sorted(snap.rglob("*.rad"))
-                if len(rads) == 1:
-                    return f"/models/{rads[0].relative_to(hf_cache / 'hub')}"
-                return f"/models/{rel_snap}"
-        # If not cached yet, pass the repo ID through (Radiance supports HF repo IDs).
-        return repo_id
+        resolved, _, _, _ = _resolve_radiance_model_entry(hf_cache, relative_or_repo)
+        return resolved
     return f"/models/{relative_or_repo.lstrip('/')}"
 
 
@@ -641,8 +992,13 @@ def build_radiance_doc(
     lan: bool = False,
     api_key_env: str | None = None,
     parallel_forced: bool = False,
+    missing_out: list[MissingModel] | None = None,
 ) -> dict[str, Any]:
-    """Build the pure Radiance YAML dict (`server`, `memory`, `scheduler`, `models`, ...)."""
+    """Build the pure Radiance YAML dict (`server`, `memory`, `scheduler`, `models`, ...).
+
+    Only includes models verified present in `<hf_cache>/hub`; never emits raw
+    HF repo IDs that would trigger Radiance-internal downloads.
+    """
     rad_cfg = cfg.raw.get("radiance") or {}
     if not isinstance(rad_cfg, dict):
         die(f"invalid `radiance` section in {cfg.path}: expected mapping")
@@ -696,6 +1052,7 @@ def build_radiance_doc(
         doc["defaults"] = dict(rad_cfg["defaults"])
 
     models_out: dict[str, Any] = {}
+    pool_entries: list[tuple[str, dict[str, Any]]] = []
     models = cfg.raw.get("models") or {}
     for model_key, entry in models.items():
         if not isinstance(entry, dict):
@@ -714,14 +1071,35 @@ def build_radiance_doc(
 
         rad_id = str(rad_block.get("id") or model_key)
 
+        if "pool" in m_opts and "model" not in m_opts:
+            pool_entries.append((rad_id, m_opts))
+            continue
+
         if "model" in m_opts:
-            m_opts["model"] = resolve_hf_model_path(cfg.hf_cache, str(m_opts["model"]))
-        elif "pool" not in m_opts:
+            raw_spec = str(m_opts["model"])
+            resolved, repo_id, include_pats, reason = _resolve_radiance_model_entry(cfg.hf_cache, raw_spec)
+            if resolved is None:
+                if missing_out is not None:
+                    missing_out.append(
+                        MissingModel(
+                            model_key=str(model_key),
+                            display_id=rad_id,
+                            engine="radiance",
+                            engines=("radiance",),
+                            spec=raw_spec,
+                            repo_id=repo_id,
+                            include=include_pats,
+                            reason=reason,
+                        )
+                    )
+                continue
+            m_opts["model"] = resolved
+        else:
             # No model path and no virtual pool -> skip invalid entry
             continue
 
         # Apply unified-memory adjustments for Strix Halo unless overridden per profile.
-        if cfg.hardware.unified_memory and "pool" not in m_opts:
+        if cfg.hardware.unified_memory:
             prof_block = (rad_block.get("profiles") or {}).get(cfg.hardware.name) or {}
             if "placement" not in prof_block and m_opts.get("placement") == "expert_tiered":
                 m_opts["placement"] = "vram"
@@ -730,13 +1108,23 @@ def build_radiance_doc(
                 m_opts.pop("prefix-cache-mib", None)
 
         # Client parallelism -> max-num-seqs
-        if "pool" not in m_opts:
-            if parallel_forced or "max-num-seqs" not in m_opts or m_opts.get("max-num-seqs") == "auto":
-                m_opts["max-num-seqs"] = cfg.parallel
-            if "tp" not in m_opts:
-                m_opts["tp"] = 1
+        if parallel_forced or "max-num-seqs" not in m_opts or m_opts.get("max-num-seqs") == "auto":
+            m_opts["max-num-seqs"] = cfg.parallel
+        if "tp" not in m_opts:
+            m_opts["tp"] = 1
 
         models_out[rad_id] = m_opts
+
+    # Include virtual pool entries only when at least one backing model is present.
+    for pool_id, p_opts in pool_entries:
+        pool_members = p_opts.get("pool")
+        if isinstance(pool_members, list):
+            kept = [m for m in pool_members if m in models_out]
+            if not kept:
+                continue
+            p_opts = dict(p_opts)
+            p_opts["pool"] = kept
+        models_out[pool_id] = p_opts
 
     doc["models"] = models_out
     if rad_cfg.get("groups"):
@@ -752,6 +1140,8 @@ def render_radiance_yaml(
     api_key_env: str | None = None,
     force: bool = False,
     parallel_forced: bool = False,
+    missing_out: list[MissingModel] | None = None,
+    warn_missing: bool = False,
 ) -> tuple[Path, bool]:
     """Render Radiance's config YAML via Jinja2.
 
@@ -759,13 +1149,20 @@ def render_radiance_yaml(
     changed; otherwise respects the same mtime guard as `presets.ini`.
     """
     target = cfg.radiance_config_path
+    missing_local: list[MissingModel] = []
     doc = build_radiance_doc(
         cfg,
         port=port,
         lan=lan,
         api_key_env=api_key_env,
         parallel_forced=parallel_forced,
+        missing_out=missing_local,
     )
+    if missing_out is not None:
+        missing_out.extend(missing_local)
+    if warn_missing:
+        _warn_missing_models(missing_local, cfg.hf_cache)
+
     rendered_yaml = yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
     tmpl = _load_template("radiance.yaml.j2")
     full = tmpl.render(
@@ -784,9 +1181,128 @@ def render_radiance_yaml(
         except OSError:
             pass
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(full, encoding="utf-8")
+    _atomic_write_text(target, full)
     return target, True
+
+
+def inspect_target_models(cfg: MasterConfig, target: str) -> TargetModelCheck:
+    """Inspect configured models for `target` and split them into cached vs missing."""
+    engine = "radiance" if target == "radiance" else "llama"
+    available: list[AvailableModel] = []
+    missing: list[MissingModel] = []
+    models = cfg.raw.get("models") or {}
+    if not isinstance(models, dict):
+        return TargetModelCheck(target=target, engine=engine, available=[], missing=[])
+
+    for model_key, entry in models.items():
+        if not isinstance(entry, dict) or entry.get("enabled", True) is False:
+            continue
+        engines = set(entry.get("engines") or [])
+
+        if engine == "radiance":
+            rad_block = entry.get("radiance")
+            if not rad_block or not isinstance(rad_block, dict):
+                continue
+            if engines and "radiance" not in engines:
+                continue
+            m_opts = {k: v for k, v in rad_block.items() if k not in {"id", "profiles"} and v is not None}
+            m_opts = _merge_profile_overrides(m_opts, rad_block.get("profiles"), cfg.hardware.name)
+            rad_id = str(rad_block.get("id") or model_key)
+            if "model" not in m_opts:
+                continue
+            raw_spec = str(m_opts["model"])
+            resolved, repo_id, include_pats, reason = _resolve_radiance_model_entry(cfg.hf_cache, raw_spec)
+            if resolved is None:
+                missing.append(
+                    MissingModel(
+                        model_key=str(model_key),
+                        display_id=rad_id,
+                        engine="radiance",
+                        engines=("radiance",),
+                        spec=raw_spec,
+                        repo_id=repo_id,
+                        include=include_pats,
+                        reason=reason,
+                    )
+                )
+            else:
+                available.append(
+                    AvailableModel(
+                        model_key=str(model_key),
+                        display_id=rad_id,
+                        engine="radiance",
+                        engines=("radiance",),
+                        resolved_path=resolved,
+                    )
+                )
+        else:
+            llama_block = entry.get("llama")
+            if not llama_block or not isinstance(llama_block, dict):
+                continue
+            if engines and target not in engines:
+                continue
+            section_name = str(llama_block.get("preset_name") or llama_block.get("hf-repo") or model_key)
+            opts = {
+                k: v for k, v in llama_block.items() if k not in {"preset_name", "profiles"} and v is not None
+            }
+            opts = _merge_profile_overrides(opts, llama_block.get("profiles"), cfg.hardware.name)
+            target_engines = (
+                tuple(sorted(engines & LLAMA_ENGINES)) if engines else tuple(sorted(LLAMA_ENGINES))
+            )
+            resolved, raw_spec, repo_id, include_pats, reason = _resolve_llama_model_entry(cfg.hf_cache, opts)
+            if resolved is None:
+                missing.append(
+                    MissingModel(
+                        model_key=str(model_key),
+                        display_id=section_name,
+                        engine="llama",
+                        engines=target_engines,
+                        spec=raw_spec,
+                        repo_id=repo_id,
+                        include=include_pats,
+                        reason=reason,
+                    )
+                )
+                continue
+            if opts.get("hf-repo-draft"):
+                draft_opts = {"hf-repo": opts["hf-repo-draft"]}
+                if opts.get("hf-file-draft"):
+                    draft_opts["hf-file"] = opts["hf-file-draft"]
+                draft_path, draft_spec, draft_repo, draft_inc, draft_reason = _resolve_llama_model_entry(
+                    cfg.hf_cache, draft_opts
+                )
+                if draft_path is None:
+                    missing.append(
+                        MissingModel(
+                            model_key=str(model_key),
+                            display_id=f"{section_name} (draft)",
+                            engine="llama",
+                            engines=target_engines,
+                            spec=draft_spec,
+                            repo_id=draft_repo,
+                            include=draft_inc,
+                            reason=f"draft model: {draft_reason}",
+                        )
+                    )
+                    continue
+            available.append(
+                AvailableModel(
+                    model_key=str(model_key),
+                    display_id=section_name,
+                    engine="llama",
+                    engines=target_engines,
+                    resolved_path=resolved,
+                )
+            )
+
+    return TargetModelCheck(target=target, engine=engine, available=available, missing=missing)
+
+
+def inspect_all_models(cfg: MasterConfig) -> dict[str, TargetModelCheck]:
+    """Inspect cache availability across all canonical targets."""
+    return {
+        target: inspect_target_models(cfg, target) for target in ("llama-rocm", "llama-vulkan", "radiance")
+    }
 
 
 def scan_hf_cache(hf_cache: Path) -> list[ScannedModel]:

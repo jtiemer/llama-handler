@@ -6,10 +6,15 @@ import argparse
 import importlib.resources
 from pathlib import Path
 
-from llama_handler.cli.helpers import _ensure_first_run_memory_setup, _is_interactive_tty
+from llama_handler.cli.helpers import (
+    _ensure_first_run_memory_setup,
+    _is_interactive_tty,
+    start_downloads_for_missing,
+)
 from llama_handler.cli.models import _cmd_models_scan
 from llama_handler.common import DEFAULT_RADIANCE_API_KEY_ENV, die
 from llama_handler.config import (
+    MissingModel,
     get_llama_webui_settings,
     import_llama_webui_json,
     load_master_config,
@@ -171,8 +176,15 @@ def cmd_config(args: argparse.Namespace) -> None:
     if action == "render":
         which = args.engine
         parallel_forced = getattr(args, "parallel", None) is not None
+        missing: list[MissingModel] = []
         if which in {"all", "llama"}:
-            p, wrote = render_presets_ini(cfg, force=args.force, parallel_forced=parallel_forced)
+            p, wrote = render_presets_ini(
+                cfg,
+                force=args.force,
+                parallel_forced=parallel_forced,
+                missing_out=missing,
+                warn_missing=True,
+            )
             note = (
                 "written"
                 if wrote
@@ -192,7 +204,16 @@ def cmd_config(args: argparse.Namespace) -> None:
                 api_key_env=api_key_env,
                 force=args.force,
                 parallel_forced=parallel_forced,
+                missing_out=missing,
+                warn_missing=True,
             )
             note = "written" if wrote else "up-to-date"
             print(f"radiance.yaml: {p} ({note})")
+        if missing and getattr(args, "download_missing", False):
+            jobs = start_downloads_for_missing(missing, cfg, args)
+            if jobs:
+                print(
+                    "Note: omitted models will be added to presets.ini / radiance.yaml "
+                    "automatically once their background downloads succeed."
+                )
         return
