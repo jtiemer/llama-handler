@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import webbrowser
 from pathlib import Path
@@ -30,6 +31,45 @@ from llama_handler.http_client import api_url
 from llama_handler.version import format_version, get_version_info
 
 
+def _lookup_subparser(parser: argparse.ArgumentParser, name: str) -> argparse.ArgumentParser:
+    sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    subparser = sub_action._name_parser_map.get(name)
+    if subparser is None:
+        valid = sorted(k for k in sub_action._name_parser_map if not k.startswith("_"))
+        matches = difflib.get_close_matches(name, valid, n=3, cutoff=0.5)
+        hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+        die(f"unknown command '{name}'.{hint} Run `llama-handler help` for the command list.")
+    return subparser
+
+
+def cmd_help(args: argparse.Namespace) -> None:
+    """Print top-level grouped help, or detailed help for a specific command/subcommand."""
+    from llama_handler.cli.main import build_parser
+
+    parser = build_parser()
+    targets: list[str] = list(getattr(args, "target", None) or [])
+    if not targets:
+        print(parser.format_help(), end="")
+        return
+
+    cur = _lookup_subparser(parser, targets[0])
+    for nested in targets[1:]:
+        sub_actions = [a for a in cur._actions if isinstance(a, argparse._SubParsersAction)]
+        if not sub_actions:
+            die(f"command '{targets[0]}' has no subcommand '{nested}'")
+        cur = _lookup_subparser(cur, nested)
+    print(cur.format_help(), end="")
+
+
+def cmd_version(args: argparse.Namespace) -> None:
+    """Print version and git commit provenance (plain text or `--json`)."""
+    info = get_version_info()
+    if getattr(args, "json", False):
+        print(json.dumps({"formatted": format_version(info), **info.as_dict()}, indent=2))
+        return
+    print(format_version(info))
+
+
 def cmd_capabilities(args: argparse.Namespace) -> None:
     """Generate the overview directly from the argparse tree so it cannot drift."""
     from llama_handler.cli.main import build_parser
@@ -37,9 +77,7 @@ def cmd_capabilities(args: argparse.Namespace) -> None:
     parser = build_parser()
     sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     if args.target:
-        subparser = sub_action._name_parser_map.get(args.target)
-        if subparser is None:
-            die(f"unknown command '{args.target}'; run `llama-handler capabilities` for the list")
+        subparser = _lookup_subparser(parser, args.target)
         print(subparser.format_help(), end="")
         return
 

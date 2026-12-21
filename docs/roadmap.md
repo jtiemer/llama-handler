@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **`v0.2.1`**.
+Current release: **`v0.3.0`**.
 Detailed release history: [CHANGELOG.md](../CHANGELOG.md).
 
 ## Current Status
@@ -60,7 +60,7 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 
 ## Shipped Milestones
 
-### Unreleased (post-`v0.2.1`)
+### `v0.3.0` (2026-12-21)
 - [x] CLI overhaul (#71): grouped `--help` with `<action> [engine] [model] [options]` grammar & examples, unified `--gpu`/`--device` selection, fast dynamic Bash/Zsh/Fish tab-completion (engine-filtered models & live-probed sysfs hardware), collision-safe guarded `lha` alias, `llama-handler(1)` manpage + PKGBUILD wiring, typo suggestions, `--dry-run`, `--json` on `status`/`capabilities`/`config show`, TTY/`NO_COLOR` styling, and `--version` commit provenance (`+N commits`, `--dirty`, release/commit date).
 - [x] State-preserving `update` & latest version-tag pulling (#78): preserves running / stopped / not-created container state across `update` (without stopping sibling engines for non-running targets), idle-checks running targets before update, resolves & pulls the most recent version tag alongside floating `:latest` / channel tags via OCI Distribution v2 (deduplicated by digest), adds `--image` / `--start` / `--no-start`, and rewrites replayed Podman `CreateCommand` image refs and `run -d` ↔ `create`.
 - [x] HF-only model downloads & strict cache resolution (#76): strict local `<hf_cache>/hub` resolution across Radiance (`/models/...`) and llama.cpp (`/root/.cache/huggingface/hub/...`, multi-shard GGUF completeness checks), read-only cache mounts + `HF_HUB_OFFLINE=1`, interactive missing-model prompt (background `hf` download + cached model/engine alternatives + graceful exit), deferred atomic config updates on download completion, `status` download visibility, and `config render` warn-and-omit (`--download-missing`).

@@ -102,6 +102,8 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 | `parallel <N> [model]` | Live `max-in-flight` on Radiance, or re-render + reload `presets.ini` on llama.cpp |
 | `config init\|memory\|render\|import-webui\|scan\|show` | Init skeleton, tune VRAM/RAM reserves, render configs (warn-and-omit uncached models; `--download-missing`), import llama Web UI JSON, scan HF cache, show resolved config (`--json`) |
 | `completion bash\|zsh\|fish\|install` | Dynamic context-aware tab-completion (engine-filtered models, live-probed hardware) and collision-safe `lha` shell alias |
+| `help [cmd [subcmd]]` | Show top-level grouped help or detailed help for any command/subcommand |
+| `version [--json]` | Show version and git commit provenance (same as `--version`, or JSON) |
 
 Global flags usable **before or after** any subcommand: `--host`, `--port`,
 `--hf-cache`, `--preset-file`, `--config`, `--hardware-profile`, `--runtime`.
