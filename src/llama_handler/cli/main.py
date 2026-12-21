@@ -21,7 +21,14 @@ from llama_handler.cli.containers import (
     cmd_update,
     cmd_use,
 )
-from llama_handler.cli.hardware_cmd import cmd_capabilities, cmd_hardware, cmd_open, cmd_status
+from llama_handler.cli.hardware_cmd import (
+    cmd_capabilities,
+    cmd_hardware,
+    cmd_help,
+    cmd_open,
+    cmd_status,
+    cmd_version,
+)
 from llama_handler.cli.metrics_cmd import cmd_metrics
 from llama_handler.cli.models import cmd_load, cmd_models, cmd_parallel, cmd_reload, cmd_unload
 from llama_handler.common import (
@@ -39,7 +46,10 @@ from llama_handler.container import set_runtime_override
 from llama_handler.hardware import PROFILES
 from llama_handler.version import format_version
 
-_INVALID_CHOICE_RE = re.compile(r"invalid choice: '([^']+)' \(choose from ([^)]+)\)")
+_INVALID_CHOICE_RE = re.compile(
+    r"argument (?P<arg>.+?): invalid choice: '(?P<bad>[^']+)'"
+    r"(?:, maybe you meant [^?]+\?)? \(choose from (?P<choices>[^)]+)\)"
+)
 
 _TOP_LEVEL_USAGE = """
   llama-handler <action> [engine] [model] [options]
@@ -78,28 +88,54 @@ Commands by role:
     hardware (hw)   Show detected AMD GPU profile and local devices
     capabilities    List all CLI targets, commands, flags, and environment variables
     metrics         Aggregate container logs into Apache Parquet performance metrics
+    version         Show version and git commit provenance (same as --version)
 
   Config & shell:
     config          Manage master models-config.yaml (init, memory, render, import-webui, scan, show)
     completion      Print or install Bash/Zsh/Fish tab-completion and collision-safe `lha` alias
+    help            Show top-level help or detailed help for any command (`help <action>`)
 
-Run `llama-handler <action> --help` for full options of any command."""
+Run `llama-handler help <action>` or `llama-handler <action> --help` for full options of any command."""
 
 
 class SmartArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser with 'Did you mean ...?' suggestions on invalid choices."""
+    """ArgumentParser with clean, human-readable errors and 'Did you mean ...?' suggestions."""
 
     def error(self, message: str) -> NoReturn:
-        if "maybe you meant" not in message and "Did you mean:" not in message:
-            m = _INVALID_CHOICE_RE.search(message)
-            if m:
-                bad = m.group(1)
-                raw_choices = [c.strip().strip("'\"") for c in m.group(2).split(",")]
-                matches = difflib.get_close_matches(bad, raw_choices, n=3, cutoff=0.5)
+        m = _INVALID_CHOICE_RE.search(message)
+        if m:
+            arg = m.group("arg").strip()
+            bad = m.group("bad")
+            choices = [c.strip().strip("'\"") for c in m.group("choices").split(",") if c.strip()]
+            matches = difflib.get_close_matches(bad, choices, n=3, cutoff=0.5)
+
+            if arg == "<action>":
+                lines = [f"error: unknown command '{bad}'"]
                 if matches:
-                    message = f"{message}\nDid you mean: {', '.join(matches)}?"
-        self.print_usage(sys.stderr)
-        self.exit(2, f"{self.prog}: error: {message}\n")
+                    lines.append(f"  Did you mean: {', '.join(matches)}?")
+                lines.append("  Run `llama-handler help` to see available commands.")
+                self.exit(2, "\n".join(lines) + "\n")
+
+            if arg == "config_action":
+                arg_label = "config subcommand"
+            elif arg == "completion_action":
+                arg_label = "completion subcommand"
+            elif arg == "target" and "radiance" in choices:
+                arg_label = "engine"
+            else:
+                arg_label = arg
+
+            lines = [f"error: invalid value '{bad}' for {arg_label}"]
+            if matches:
+                lines.append(f"  Did you mean: {', '.join(matches)}?")
+            if len(choices) <= 10:
+                lines.append(f"  Valid values: {', '.join(choices)}")
+            help_cmd = "llama-handler help" if self.prog == "llama-handler" else f"{self.prog} --help"
+            lines.append(f"  Run `{help_cmd}` for usage.")
+            self.exit(2, "\n".join(lines) + "\n")
+
+        help_cmd = "llama-handler help" if self.prog == "llama-handler" else f"{self.prog} --help"
+        self.exit(2, f"error: {message}\n  Run `{help_cmd}` for usage.\n")
 
 
 def _common_parser(suppress_defaults: bool = False) -> SmartArgumentParser:
@@ -664,7 +700,32 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Target shell for `completion install` (default: auto-detect from $SHELL)",
     )
+    p_comp.add_argument(
+        "--rc",
+        action="store_true",
+        help="Idempotently add the startup source/alias block to ~/.bashrc or ~/.zshrc on `install`",
+    )
     p_comp.set_defaults(func=cmd_completion)
+
+    p_help = sub.add_parser(
+        "help",
+        parents=[common],
+        help="Show top-level help or detailed help for any command (`help <action>`)",
+    )
+    p_help.add_argument(
+        "target",
+        nargs="*",
+        help="Optional command (and subcommand) to show help for (e.g. `help use` or `help config render`)",
+    )
+    p_help.set_defaults(func=cmd_help)
+
+    p_ver = sub.add_parser(
+        "version",
+        parents=[common],
+        help="Show version and git commit provenance (same as `--version`)",
+    )
+    p_ver.add_argument("--json", action="store_true", help="Print version provenance as JSON")
+    p_ver.set_defaults(func=cmd_version)
 
     return parser
 
@@ -678,6 +739,9 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(run_fast_complete(raw_argv[1:]))
 
     parser = build_parser()
+    if not raw_argv:
+        print(parser.format_help(), end="")
+        return
     args = parser.parse_args(raw_argv)
     set_runtime_override(getattr(args, "runtime", None))
     try:

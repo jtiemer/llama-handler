@@ -105,6 +105,9 @@ Generate a complete CLI overview directly from the parser tree (or print full he
 .BR metrics " [" \fIengine\fR "] [" --out " " \fIDIR\fR "] [" --full "] [" --json ]
 Aggregate llama.cpp and Radiance container logs into consolidated Apache Parquet metrics and
 content-addressed configuration snapshots. Requires \fBpyarrow\fR.
+.TP
+.BR version " [" --json ]
+Show version and git commit provenance (same as \fB--version\fR, or structured JSON with \fB--json\fR).
 .SS Config & Shell
 .TP
 .BR config " " \fIinit\fR | \fImemory\fR | \fIrender\fR | \fIimport-webui\fR | \fIscan\fR | \fIshow\fR
@@ -112,9 +115,14 @@ Initialize skeleton configuration, tune VRAM/RAM reserves, render \fIpresets.ini
 (warns and omits uncached models unless \fB--download-missing\fR), import llama.cpp Web UI JSON,
 scan HF cache, or display resolved configuration (\fBconfig show --json\fR).
 .TP
-.BR completion " " \fIbash\fR | \fIzsh\fR | \fIfish\fR | \fIinstall\fR " [" --shell " " \fIauto\fR|\fIbash\fR|\fIzsh\fR|\fIfish\fR ]
+.BR completion " " \fIbash\fR | \fIzsh\fR | \fIfish\fR | \fIinstall\fR " [" --shell " " \fIauto\fR|\fIbash\fR|\fIzsh\fR|\fIfish\fR "] [" --rc ]
 Print dynamic completion scripts (with guarded \fBlha\fR alias) or install user-local completion
-for the detected shell.
+for the detected shell (use \fB--rc\fR to also add startup activation to \fI~/.bashrc\fR or \fI~/.zshrc\fR;
+Fish installs \fIconf.d/llama-handler.fish\fR automatically).
+.TP
+.BR help " [" \fIcommand\fR " [" \fIsubcommand\fR "]]"
+Print top-level grouped help, or detailed help for any command or nested subcommand
+(e.g., \fBllama-handler help use\fR or \fBllama-handler help config render\fR).
 .SH OPTIONS
 .SS Global Options (usable before or after any subcommand)
 .TP

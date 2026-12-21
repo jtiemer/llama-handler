@@ -8,9 +8,11 @@ config schema evolve; `1.0.0` once declared stable).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 - **CLI overhaul: grouped `--help`, dynamic shell completion, manpage, `lha` alias, and `--version` provenance (#71)**:
-  - Reorganized `llama-handler --help` with canonical `<action> [engine] [model] [options]` grammar, concrete `lha` examples at top, and role-grouped commands (`Engine lifecycle`, `Model control`, `Inspection & telemetry`, `Config & shell`).
+  - Reorganized `llama-handler --help` with canonical `<action> [engine] [model] [options]` grammar, concrete `lha` examples at top, and role-grouped commands (`Engine lifecycle`, `Model control`, `Inspection & telemetry`, `Config & shell`), plus `help [cmd [subcmd]]`, `version [--json]`, and clean help output on bare `llama-handler`.
   - Added optional positional `[model]` loading on `use`, `start`, `restart`, and `create`, plus unified `--gpu` / `--device` selection across all engines (`ROCR_VISIBLE_DEVICES`, `GGML_VK_VISIBLE_DEVICES`, CPU-only `--n-gpu-layers 0`, and Strix Halo `apu`).
   - Added fast dynamic tab-completion (`llama-handler completion bash|zsh|fish|install` + ultra-fast `_complete` fast-path bypassing `jinja2`/`pyarrow`) with engine-filtered model completion, live sysfs-probed hardware completion, and collision-safe guarded `lha` shell alias.
   - Added Unix manpage `docs/man/llama-handler.1` and wired manpage + Bash/Zsh/Fish system completions into `packaging/aur/PKGBUILD` (with drift-guard unit test).

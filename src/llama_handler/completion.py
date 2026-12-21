@@ -41,7 +41,20 @@ TOP_LEVEL_COMMANDS: tuple[str, ...] = (
     "metrics",
     "config",
     "completion",
+    "help",
+    "version",
 )
+
+COMMAND_ALIASES: dict[str, str] = {
+    "switch": "use",
+    "ui": "open",
+    "hw": "hardware",
+    "caps": "capabilities",
+    "help-all": "capabilities",
+    "list": "models",
+    "ls": "models",
+    "rm": "remove",
+}
 
 GLOBAL_VALUE_FLAGS: frozenset[str] = frozenset(
     {
@@ -96,67 +109,36 @@ GLOBAL_FLAGS: tuple[str, ...] = (
     "--help",
 )
 
+_SHARED_CREATE_FLAGS: tuple[str, ...] = (
+    "--parallel",
+    "-P",
+    "--models-max",
+    "--memory-margin",
+    "--max-ram-gb",
+    "--lan",
+    "--allow-keyless-lan",
+    "--restart",
+    "--gpu",
+    "--device",
+    "--seccomp",
+    "--no-webui",
+    "--extra",
+    "--force",
+    "--force-render",
+    "--health-timeout",
+    "--download-missing",
+    "--no-download",
+    "--dry-run",
+)
+
 SUBCOMMAND_FLAGS: dict[str, tuple[str, ...]] = {
-    "use": (
-        "--replace",
-        "--parallel",
-        "--gpu",
-        "--device",
-        "--lan",
-        "--restart",
-        "--dry-run",
-        "--force",
-        "--force-render",
-        "--download-missing",
-        "--no-download",
-        "--health-timeout",
-    ),
-    "create": (
-        "--replace",
-        "--parallel",
-        "--gpu",
-        "--device",
-        "--lan",
-        "--restart",
-        "--dry-run",
-        "--force",
-        "--force-render",
-        "--models-max",
-        "--memory-margin",
-        "--max-ram-gb",
-        "--seccomp",
-        "--no-webui",
-        "--extra",
-        "--download-missing",
-        "--no-download",
-        "--health-timeout",
-    ),
-    "start": (
-        "--no-create",
-        "--parallel",
-        "--gpu",
-        "--device",
-        "--dry-run",
-        "--force",
-        "--force-render",
-        "--download-missing",
-        "--no-download",
-        "--health-timeout",
-    ),
+    "use": ("--replace", *_SHARED_CREATE_FLAGS),
+    "create": ("--replace", *_SHARED_CREATE_FLAGS),
+    "start": ("--no-create", *_SHARED_CREATE_FLAGS),
     "stop": ("--force",),
     "restart": ("--force", "--dry-run", "--health-timeout"),
-    "update": (
-        "--image",
-        "--start",
-        "--no-start",
-        "--reset-args",
-        "--dry-run",
-        "--force",
-        "--gpu",
-        "--device",
-        "--parallel",
-        "--health-timeout",
-    ),
+    "remove": (),
+    "update": ("--image", "--start", "--no-start", "--reset-args", *_SHARED_CREATE_FLAGS),
     "logs": ("--tail", "--follow", "-f"),
     "open": ("--print",),
     "status": ("--json",),
@@ -167,8 +149,20 @@ SUBCOMMAND_FLAGS: dict[str, tuple[str, ...]] = {
     "load": ("--no-wait", "--timeout", "--download-missing", "--no-download"),
     "unload": ("--park", "--no-wait", "--timeout"),
     "reload": ("--no-wait", "--timeout", "--force-render"),
-    "config": ("--json", "--force", "--engine", "--parallel", "--lan", "--download-missing"),
-    "completion": ("--shell",),
+    "parallel": (),
+    "config": (),
+    "completion": ("--shell", "--rc"),
+    "help": (),
+    "version": ("--json",),
+}
+
+CONFIG_ACTION_FLAGS: dict[str, tuple[str, ...]] = {
+    "init": ("--force", "--non-interactive", "-y", "--min-vram-gb", "--min-ram-free-gb", "--max-llm-ram-gb"),
+    "memory": ("--non-interactive", "-y", "--min-vram-gb", "--min-ram-free-gb", "--max-llm-ram-gb"),
+    "render": ("--engine", "--parallel", "-P", "--lan", "--force", "--download-missing"),
+    "import-webui": (),
+    "scan": ("--json",),
+    "show": ("--json",),
 }
 
 _ENGINE_FIRST_COMMANDS: frozenset[str] = frozenset(
@@ -319,11 +313,15 @@ def complete_words(
         return _filter(["auto", "bash", "zsh", "fish"])
 
     positionals = _extract_positionals(words, cword)
-    subcmd = positionals[0] if positionals else None
+    raw_subcmd = positionals[0] if positionals else None
+    subcmd = COMMAND_ALIASES.get(raw_subcmd, raw_subcmd) if raw_subcmd else None
 
     # 2. Flag name completion when current word starts with `-`.
     if cur.startswith("-"):
-        sub_flags = list(SUBCOMMAND_FLAGS.get(subcmd or "", ()))
+        if subcmd == "config" and len(positionals) >= 2:
+            sub_flags = list(CONFIG_ACTION_FLAGS.get(positionals[1], ()))
+        else:
+            sub_flags = list(SUBCOMMAND_FLAGS.get(subcmd or "", ()))
         return _filter([*sub_flags, *GLOBAL_FLAGS])
 
     # 3. Top-level command completion.
@@ -335,10 +333,12 @@ def complete_words(
         return _filter(["init", "memory", "render", "import-webui", "scan", "show"])
     if subcmd == "completion" and len(positionals) == 1:
         return _filter(["bash", "zsh", "fish", "install"])
-    if subcmd in {"models", "list", "ls"} and len(positionals) == 1:
+    if subcmd == "models" and len(positionals) == 1:
         return _filter(["add"])
-    if subcmd in {"capabilities", "caps", "help-all"} and len(positionals) == 1:
+    if subcmd in {"capabilities", "help"} and len(positionals) == 1:
         return _filter(list(TOP_LEVEL_COMMANDS))
+    if subcmd == "help" and len(positionals) == 2 and positionals[1] == "config":
+        return _filter(["init", "memory", "render", "import-webui", "scan", "show"])
 
     # 5. Engine completion at positional 1.
     if subcmd in _ENGINE_FIRST_COMMANDS and len(positionals) == 1:
@@ -452,8 +452,57 @@ def detect_user_shell() -> str:
     return "bash"
 
 
-def install_completion(shell: str, *, home: Path | None = None) -> tuple[str, Path, str]:
-    """Install user-local completion script for `shell` and return `(shell, dest_path, activation_hint)`."""
+def render_fish_alias_conf() -> str:
+    """Return a Fish `conf.d` snippet that defines the collision-safe `lha` alias on startup."""
+    return (
+        "# llama-handler Fish startup alias (generated by `llama-handler completion install`)\n"
+        "# Collision-safe `lha` alias (skips if `/usr/bin/lha` or another `lha` is installed).\n"
+        "if not type -q lha\n"
+        "    alias lha llama-handler\n"
+        "end\n"
+    )
+
+
+def _append_rc_block_idempotent(rc_path: Path, block_lines: list[str]) -> bool:
+    """Append a marked config block to `rc_path` if not already present. Returns True if written."""
+    start_marker = "# >>> llama-handler completion >>>"
+    end_marker = "# <<< llama-handler completion <<<"
+    block = "\n".join([start_marker, *block_lines, end_marker]) + "\n"
+
+    existing = rc_path.read_text(encoding="utf-8") if rc_path.is_file() else ""
+    if start_marker in existing:
+        # Update existing block in place so path changes stay current.
+        pre, rest = existing.split(start_marker, 1)
+        if end_marker in rest:
+            _, post = rest.split(end_marker, 1)
+            post = post.lstrip("\n")
+            new_content = pre + block + post
+            if new_content == existing:
+                return False
+            rc_path.write_text(new_content, encoding="utf-8")
+            return True
+        return False
+
+    sep = "\n" if existing and not existing.endswith("\n") else ""
+    extra_nl = "\n" if existing else ""
+    rc_path.parent.mkdir(parents=True, exist_ok=True)
+    rc_path.write_text(existing + sep + extra_nl + block, encoding="utf-8")
+    return True
+
+
+def install_completion(
+    shell: str,
+    *,
+    home: Path | None = None,
+    update_rc: bool = False,
+) -> tuple[str, Path, str]:
+    """Install user-local completion script for `shell` and return `(shell, dest_path, activation_hint)`.
+
+    For Fish, also installs `~/.config/fish/conf.d/llama-handler.fish` so the guarded
+    `lha` alias is loaded automatically on shell startup (completions are lazy-loaded).
+    For Bash and Zsh, pass `update_rc=True` (`--rc`) to idempotently add the startup
+    source/alias block to `~/.bashrc` or `~/.zshrc`.
+    """
     eff_shell = detect_user_shell() if shell == "auto" else shell.strip().lower()
     if eff_shell not in {"bash", "zsh", "fish"}:
         die(f"unsupported shell '{eff_shell}' (expected: auto, bash, zsh, fish)")
@@ -464,24 +513,71 @@ def install_completion(shell: str, *, home: Path | None = None) -> tuple[str, Pa
 
     if eff_shell == "bash":
         dest = xdg_data / "bash-completion" / "completions" / "llama-handler"
-        hint = f'source "{dest}"  # or open a new shell (bash-completion auto-loads it)'
-    elif eff_shell == "zsh":
-        dest = xdg_data / "zsh" / "site-functions" / "_llama-handler"
-        hint = f'fpath=("{dest.parent}" $fpath) && autoload -Uz compinit && compinit'
-    else:
-        dest = xdg_config / "fish" / "completions" / "llama-handler.fish"
-        hint = "Fish loads completions automatically in new shells."
+        script = render_completion_script("bash")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(script, encoding="utf-8")
 
-    script = render_completion_script(eff_shell)
+        rc_file = base_home / ".bashrc"
+        source_line = f'[[ -f "{dest}" ]] && source "{dest}"'
+        if update_rc:
+            changed = _append_rc_block_idempotent(rc_file, [source_line])
+            status = f"updated {rc_file}" if changed else f"already configured in {rc_file}"
+            hint = f'source "{dest}"  # active in new shells ({status})'
+        else:
+            hint = (
+                f'source "{dest}"\n'
+                f"To enable `lha` automatically in new shells (bash-completion lazy-loads on <TAB>):\n"
+                f"  llama-handler completion install --rc   # appends to {rc_file}\n"
+                f"  # or add manually to {rc_file}:\n"
+                f"  {source_line}"
+            )
+        return eff_shell, dest, hint
+
+    if eff_shell == "zsh":
+        dest = xdg_data / "zsh" / "site-functions" / "_llama-handler"
+        script = render_completion_script("zsh")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(script, encoding="utf-8")
+
+        rc_file = base_home / ".zshrc"
+        rc_lines = [
+            f'fpath=("{dest.parent}" $fpath)',
+            "command -v lha >/dev/null 2>&1 || alias lha='llama-handler'",
+        ]
+        if update_rc:
+            changed = _append_rc_block_idempotent(rc_file, rc_lines)
+            status = f"updated {rc_file}" if changed else f"already configured in {rc_file}"
+            hint = f'source "{rc_file}"  # active in new shells ({status})'
+        else:
+            hint = (
+                "To enable completion & `lha` in new Zsh shells, run "
+                "`llama-handler completion install --rc` "
+                f"or add to {rc_file}:\n"
+                f"  {rc_lines[0]}\n"
+                f"  autoload -Uz compinit && compinit\n"
+                f"  {rc_lines[1]}"
+            )
+        return eff_shell, dest, hint
+
+    # Fish: completions are lazy-loaded, so also write `conf.d/llama-handler.fish` for startup `lha`.
+    dest = xdg_config / "fish" / "completions" / "llama-handler.fish"
+    conf_dest = xdg_config / "fish" / "conf.d" / "llama-handler.fish"
+    script = render_completion_script("fish")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(script, encoding="utf-8")
+    conf_dest.parent.mkdir(parents=True, exist_ok=True)
+    conf_dest.write_text(render_fish_alias_conf(), encoding="utf-8")
+    hint = f"Installed startup alias to {conf_dest} (active automatically in new Fish shells)."
     return eff_shell, dest, hint
 
 
 def cmd_completion(args: argparse.Namespace) -> None:
     action = args.completion_action
     if action == "install":
-        sh, dest, hint = install_completion(getattr(args, "shell", "auto"))
+        sh, dest, hint = install_completion(
+            getattr(args, "shell", "auto"),
+            update_rc=bool(getattr(args, "rc", False)),
+        )
         print(f"Installed {sh} completion (with guarded `lha` alias) to: {dest}")
         print(f"Activate: {hint}")
         return

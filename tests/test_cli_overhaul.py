@@ -142,12 +142,25 @@ def test_grouped_help_grammar_and_typo_suggestions(capsys):
     assert "Inspection & telemetry:" in help_text
     assert "Config & shell:" in help_text
 
-    # Subcommand typo suggestion (works across Python 3.10-3.13 SmartArgumentParser & Python 3.14+ argparse)
+    # Subcommand typo suggestion: clean human-readable message (no raw `(choose from ...)` wall)
     with pytest.raises(SystemExit) as exc:
         build_parser().parse_args(["statu"])
     assert exc.value.code == 2
     err = capsys.readouterr().err
-    assert ("Did you mean:" in err or "maybe you meant" in err) and "status" in err
+    assert "error: unknown command 'statu'" in err
+    assert "Did you mean: status" in err
+    assert "llama-handler help" in err
+    assert "choose from" not in err
+
+    # Invalid engine choice formats cleanly with valid values & suggestion
+    with pytest.raises(SystemExit) as exc_eng:
+        build_parser().parse_args(["use", "radianc"])
+    assert exc_eng.value.code == 2
+    err_eng = capsys.readouterr().err
+    assert "error: invalid value 'radianc' for engine" in err_eng
+    assert "Did you mean: radiance?" in err_eng
+    assert "Valid values:" in err_eng
+    assert "choose from" not in err_eng
 
     # Target typo suggestion
     with pytest.raises(SystemExit):
@@ -258,10 +271,36 @@ def test_completion_scripts_install_and_fast_entrypoint(tmp_path: Path, monkeypa
 
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # Fish installs both lazy completions and startup conf.d alias
     sh, dest, _ = completion.install_completion("fish", home=tmp_path)
     assert sh == "fish"
     assert dest == tmp_path / ".config" / "fish" / "completions" / "llama-handler.fish"
     assert dest.is_file()
+    conf_dest = tmp_path / ".config" / "fish" / "conf.d" / "llama-handler.fish"
+    assert conf_dest.is_file()
+    assert "alias lha llama-handler" in conf_dest.read_text(encoding="utf-8")
+
+    # Bash without --rc leaves ~/.bashrc untouched and tells user how to persist `lha`
+    _, bash_dest, bash_hint = completion.install_completion("bash", home=tmp_path, update_rc=False)
+    assert bash_dest.is_file()
+    assert not (tmp_path / ".bashrc").exists()
+    assert "--rc" in bash_hint
+
+    # Bash with --rc idempotently appends the guarded source block to ~/.bashrc
+    completion.install_completion("bash", home=tmp_path, update_rc=True)
+    bashrc = tmp_path / ".bashrc"
+    first_text = bashrc.read_text(encoding="utf-8")
+    assert "# >>> llama-handler completion >>>" in first_text
+    assert str(bash_dest) in first_text
+    completion.install_completion("bash", home=tmp_path, update_rc=True)
+    assert bashrc.read_text(encoding="utf-8") == first_text
+
+    # Zsh with --rc idempotently appends fpath + guarded `lha` alias to ~/.zshrc
+    completion.install_completion("zsh", home=tmp_path, update_rc=True)
+    zshrc = tmp_path / ".zshrc"
+    ztext = zshrc.read_text(encoding="utf-8")
+    assert "alias lha='llama-handler'" in ztext
+    assert "site-functions" in ztext
 
     # Subprocess invocation of fast `_complete` entrypoint
     res = subprocess.run(
@@ -437,3 +476,71 @@ def test_style_honors_no_color_and_force_color(monkeypatch):
     # Also verify hardware.probe_local_devices always includes cpu
     devs = hardware.probe_local_devices(kfd_root=Path("/nonexistent"), drm_root=Path("/nonexistent"))
     assert [d.selector for d in devs] == ["cpu"]
+
+
+def test_help_and_version_subcommands_and_bare_invocation(capsys):
+    # `llama-handler help` prints top-level grouped help (never rejects with "maybe you meant help-all")
+    cli.main(["help"])
+    out_help = capsys.readouterr().out
+    assert "Commands by role:" in out_help
+    assert "Engine lifecycle:" in out_help
+
+    # Bare `llama-handler` with no arguments prints top-level help cleanly
+    cli.main([])
+    assert "Commands by role:" in capsys.readouterr().out
+
+    # `llama-handler help use` and nested `llama-handler help config render`
+    cli.main(["help", "use"])
+    out_use = capsys.readouterr().out
+    assert "--replace" in out_use and "--dry-run" in out_use
+
+    cli.main(["help", "config", "render"])
+    assert "--download-missing" in capsys.readouterr().out
+
+    # Unknown command in `help` suggests closest match
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["help", "statu"])
+    assert exc.value.code == 1
+    assert "Did you mean: status" in capsys.readouterr().err
+
+    # `llama-handler version` and `llama-handler version --json`
+    cli.main(["version"])
+    ver_out = capsys.readouterr().out.strip()
+    assert ver_out.startswith("llama-handler ")
+
+    cli.main(["version", "--json"])
+    ver_json = json.loads(capsys.readouterr().out)
+    assert "version" in ver_json and "formatted" in ver_json
+
+
+def test_completion_stays_in_sync_with_parser_commands_and_flags():
+    parser = build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    global_set = set(completion.GLOBAL_FLAGS)
+
+    # Every parser command or alias is either in TOP_LEVEL_COMMANDS or COMMAND_ALIASES
+    known = set(completion.TOP_LEVEL_COMMANDS) | set(completion.COMMAND_ALIASES.keys())
+    for name, sp in sub._name_parser_map.items():
+        if name.startswith("_"):
+            continue
+        assert name in known, f"command/alias '{name}' missing from completion"
+        canonical = completion.COMMAND_ALIASES.get(name, name)
+        assert canonical in completion.SUBCOMMAND_FLAGS, f"'{canonical}' missing from SUBCOMMAND_FLAGS"
+        parser_flags = {s for a in sp._actions for s in a.option_strings if s not in {"-h", "--help"}}
+        sub_only = parser_flags - global_set
+        comp_flags = set(completion.SUBCOMMAND_FLAGS[canonical])
+        assert sub_only == comp_flags, (
+            f"completion flag drift for '{name}' (canonical '{canonical}'): "
+            f"parser={sorted(sub_only)} vs completion={sorted(comp_flags)}"
+        )
+
+    # Nested `config <action>` flags stay in sync too
+    cfg_parser = sub._name_parser_map["config"]
+    cfg_sub = next(a for a in cfg_parser._actions if isinstance(a, argparse._SubParsersAction))
+    for action_name, sp in cfg_sub._name_parser_map.items():
+        assert action_name in completion.CONFIG_ACTION_FLAGS
+        parser_flags = {s for a in sp._actions for s in a.option_strings if s not in {"-h", "--help"}}
+        sub_only = parser_flags - global_set
+        assert sub_only == set(completion.CONFIG_ACTION_FLAGS[action_name]), (
+            f"completion flag drift for 'config {action_name}'"
+        )
