@@ -1,14 +1,15 @@
-"""CLI argparse tree construction and entrypoint."""
+"""CLI argparse tree construction, grouped help, typo suggestions, and entrypoint."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import os
+import re
 import sys
-from typing import Any
+from typing import Any, NoReturn
 
-from llama_handler import __version__
 from llama_handler.cli.config_cmd import cmd_config
 from llama_handler.cli.containers import (
     cmd_create,
@@ -33,12 +34,76 @@ from llama_handler.common import (
     DEFAULT_PRESET_REL,
     DEFAULT_RUNTIME,
 )
+from llama_handler.completion import cmd_completion
 from llama_handler.container import set_runtime_override
 from llama_handler.hardware import PROFILES
+from llama_handler.version import format_version
+
+_INVALID_CHOICE_RE = re.compile(r"invalid choice: '([^']+)' \(choose from ([^)]+)\)")
+
+_TOP_LEVEL_USAGE = """
+  llama-handler <action> [engine] [model] [options]
+  lha           <action> [engine] [model] [options]
+
+Examples:
+  lha use     llama-rocm qwen4-35b-a3b-gguf --gpu 0
+  lha start   radiance   --parallel 4
+  lha restart llama-rocm
+  lha load    qwen4-35b-a3b-iq4r
+  lha stop    radiance
+  lha status"""
+
+_GROUPED_COMMANDS_EPILOG = """\
+Commands by role:
+  Engine lifecycle:
+    use (switch)    Switch to an engine (stops idle sibling, creates/starts target, optional [model])
+    create          Create and start an engine container (optional [model])
+    start           Start an engine container (auto-creates unless --no-create, optional [model])
+    stop            Stop a running container (refuses if busy unless --force)
+    restart         Restart an existing container (optional [model])
+    update          Pull latest image (+ version tag) preserving prior container state
+    remove (rm)     Remove an existing container
+    logs            Show or follow container logs
+    open (ui)       Open active engine's Web UI on an isolated loopback origin
+
+  Model control:
+    models (ls)     List live models, --scan HF cache, or `models add <owner/repo>`
+    load            Load a model by number or ID (offers hf download if missing)
+    unload          Unload (or --park on Radiance) a model
+    reload          Re-render & reload config on live server, or cycle a model
+    parallel        Adjust client parallelism live (Radiance) or re-render presets.ini
+
+  Inspection & telemetry:
+    status          Containers, live server state, active models, and background downloads
+    hardware (hw)   Show detected AMD GPU profile and local devices
+    capabilities    List all CLI targets, commands, flags, and environment variables
+    metrics         Aggregate container logs into Apache Parquet performance metrics
+
+  Config & shell:
+    config          Manage master models-config.yaml (init, memory, render, import-webui, scan, show)
+    completion      Print or install Bash/Zsh/Fish tab-completion and collision-safe `lha` alias
+
+Run `llama-handler <action> --help` for full options of any command."""
 
 
-def _common_parser(suppress_defaults: bool = False) -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(add_help=False)
+class SmartArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser with 'Did you mean ...?' suggestions on invalid choices."""
+
+    def error(self, message: str) -> NoReturn:
+        if "maybe you meant" not in message and "Did you mean:" not in message:
+            m = _INVALID_CHOICE_RE.search(message)
+            if m:
+                bad = m.group(1)
+                raw_choices = [c.strip().strip("'\"") for c in m.group(2).split(",")]
+                matches = difflib.get_close_matches(bad, raw_choices, n=3, cutoff=0.5)
+                if matches:
+                    message = f"{message}\nDid you mean: {', '.join(matches)}?"
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {message}\n")
+
+
+def _common_parser(suppress_defaults: bool = False) -> SmartArgumentParser:
+    p = SmartArgumentParser(add_help=False)
 
     def d(value: Any) -> Any:
         return argparse.SUPPRESS if suppress_defaults else value
@@ -127,7 +192,13 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         choices=["always", "on-failure", "no", "unless-stopped"],
         help=f"Container restart policy (bare --restart implies unless-stopped){suffix}",
     )
-    p.add_argument("--gpu", default=None, help="Radiance ROCR_VISIBLE_DEVICES card index (e.g. 0)")
+    p.add_argument(
+        "--gpu",
+        "--device",
+        dest="gpu",
+        default=None,
+        help="Compute device selector across all engines: GPU index (e.g. 0), `apu`, `cpu`, or `auto`",
+    )
     p.add_argument(
         "--seccomp",
         default=None,
@@ -170,23 +241,32 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         action="store_true",
         help="Do not prompt to download missing models via hf CLI",
     )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the resolved podman/docker command and config path without executing",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
     common = _common_parser(suppress_defaults=True)
-    parser = argparse.ArgumentParser(
+    parser = SmartArgumentParser(
         prog="llama-handler",
+        usage=_TOP_LEVEL_USAGE,
         description="Manage llama.cpp (ROCm/Vulkan) and Radiance containers and live model fleets.",
+        epilog=_GROUPED_COMMANDS_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[_common_parser()],
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--version", action="version", version=format_version())
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="<action>", help=argparse.SUPPRESS)
 
     p_cap = sub.add_parser(
         "capabilities", aliases=["caps", "help-all"], parents=[common], help="List all CLI capabilities"
     )
     p_cap.add_argument("target", nargs="?", help="Show full help for one command instead of the overview")
+    p_cap.add_argument("--json", action="store_true", help="Print capabilities overview as JSON")
     p_cap.set_defaults(func=cmd_capabilities)
 
     p_hw = sub.add_parser(
@@ -203,6 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Show all containers (llama-rocm, llama-vulkan, radiance) and live server status",
     )
+    p_stat.add_argument("--json", action="store_true", help="Print container and server status as JSON")
     p_stat.set_defaults(func=cmd_status)
 
     p_open = sub.add_parser(
@@ -232,6 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=ALL_TARGET_CHOICES,
         help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)",
     )
+    p_use.add_argument("model", nargs="?", default=None, help="Optional model key or ID to load after start")
     p_use.add_argument("--replace", action="store_true", help="Recreate target container from scratch")
     _add_create_flags(p_use)
     p_use.set_defaults(func=cmd_use)
@@ -245,6 +327,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target engine (llama-rocm, llama-vulkan, radiance; aliases: rocm, vulkan)",
     )
     p_create.add_argument(
+        "model", nargs="?", default=None, help="Optional model key or ID to load after start"
+    )
+    p_create.add_argument(
         "--replace", action="store_true", help="Remove existing target container before creating"
     )
     _add_create_flags(p_create)
@@ -256,6 +341,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Start target container (stops other engine if idle; auto-creates if missing)",
     )
     p_start.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_start.add_argument(
+        "model", nargs="?", default=None, help="Optional model key or ID to load after start"
+    )
     p_start.add_argument(
         "--no-create",
         dest="auto_create",
@@ -276,7 +364,15 @@ def build_parser() -> argparse.ArgumentParser:
         "restart", parents=[common], help="Restart an existing container (refuses if busy unless --force)"
     )
     p_restart.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_restart.add_argument(
+        "model", nargs="?", default=None, help="Optional model key or ID to load after restart"
+    )
     p_restart.add_argument("--force", action="store_true", help="Restart even if requests are in flight")
+    p_restart.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the resolved restart command and config path without executing",
+    )
     p_restart.add_argument(
         "--health-timeout",
         type=float,
@@ -393,6 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_models.add_argument("--json", action="store_true", help="Print raw JSON output")
     p_models.set_defaults(func=cmd_models)
+
     p_load = sub.add_parser(
         "load", parents=[common], help="Load a model by number or ID on the active engine"
     )
@@ -548,14 +645,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg_show = cfg_sub.add_parser(
         "show", parents=[common], help="Show resolved master config paths, hardware profile, and models"
     )
+    p_cfg_show.add_argument("--json", action="store_true", help="Print resolved config summary as JSON")
     p_cfg_show.set_defaults(func=cmd_config)
+
+    p_comp = sub.add_parser(
+        "completion",
+        parents=[common],
+        help="Print or install Bash/Zsh/Fish tab-completion and collision-safe `lha` alias",
+    )
+    p_comp.add_argument(
+        "completion_action",
+        choices=["bash", "zsh", "fish", "install"],
+        help="Print script (`bash`, `zsh`, `fish`) or install user-local completion (`install`)",
+    )
+    p_comp.add_argument(
+        "--shell",
+        choices=["auto", "bash", "zsh", "fish"],
+        default="auto",
+        help="Target shell for `completion install` (default: auto-detect from $SHELL)",
+    )
+    p_comp.set_defaults(func=cmd_completion)
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # Ultra-fast completion path: bypass full argparse/engine imports when invoked as `_complete`.
+    if raw_argv and raw_argv[0] == "_complete":
+        from llama_handler.completion import run_fast_complete
+
+        raise SystemExit(run_fast_complete(raw_argv[1:]))
+
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     set_runtime_override(getattr(args, "runtime", None))
     try:
         args.func(args)

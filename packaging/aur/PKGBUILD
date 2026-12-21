@@ -58,4 +58,17 @@ package() {
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 examples/models-config.yaml "${pkgdir}/usr/share/doc/${_pkgname}/models-config.example.yaml"
   install -Dm644 README.md "${pkgdir}/usr/share/doc/${_pkgname}/README.md"
+  install -Dm644 docs/man/llama-handler.1 "${pkgdir}/usr/share/man/man1/llama-handler.1"
+
+  # Install dynamic shell completions (including collision-safe guarded `lha` alias).
+  install -dm755 \
+    "${pkgdir}/usr/share/bash-completion/completions" \
+    "${pkgdir}/usr/share/zsh/site-functions" \
+    "${pkgdir}/usr/share/fish/vendor_completions.d"
+  PYTHONPATH=src python -m llama_handler completion bash \
+    > "${pkgdir}/usr/share/bash-completion/completions/llama-handler"
+  PYTHONPATH=src python -m llama_handler completion zsh \
+    > "${pkgdir}/usr/share/zsh/site-functions/_llama-handler"
+  PYTHONPATH=src python -m llama_handler completion fish \
+    > "${pkgdir}/usr/share/fish/vendor_completions.d/llama-handler.fish"
 }

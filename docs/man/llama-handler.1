@@ -1,0 +1,261 @@
+.TH LLAMA-HANDLER 1 "2026-12-21" "llama-handler" "User Commands"
+.SH NAME
+llama-handler \- manage llama.cpp (ROCm/Vulkan) and Radiance containers and live model fleets
+.SH SYNOPSIS
+.B llama-handler
+.I <action>
+.RI [ engine ]
+.RI [ model ]
+.RI [ options ]
+.br
+.B lha
+.I <action>
+.RI [ engine ]
+.RI [ model ]
+.RI [ options ]
+.SH DESCRIPTION
+.B llama-handler
+manages
+.B llama.cpp
+(ROCm and Vulkan) and
+.B Radiance
+containers on Podman (preferred) or Docker from a single master YAML configuration
+(\fI~/.config/llama-handler/models-config.yaml\fR).
+It provides idle-checked engine switching, desktop VRAM and host RAM reserves,
+strict Hugging Face cache-only model downloads, live parallelism control,
+consolidated Apache Parquet performance metrics, and dynamic shell tab-completion
+for Bash, Zsh, and Fish (including the collision-safe
+.B lha
+shell alias).
+.PP
+Note:
+.B lha
+is installed as a guarded shell alias
+(\fBcommand -v lha >/dev/null 2>&1 || alias lha='llama-handler'\fR)
+by the completion scripts so it never conflicts with the classic
+.B lhasa
+(\fI/usr/bin/lha\fR) archive tool.
+.SH COMMANDS
+.SS Engine Lifecycle
+.TP
+.BR use " (" switch ") " \fIengine\fR " [" \fImodel\fR "] [" \fIoptions\fR ]
+Switch to \fIengine\fR (\fBllama-rocm\fR, \fBllama-vulkan\fR, \fBradiance\fR, or aliases \fBrocm\fR/\fBvulkan\fR).
+Stops any idle sibling container (refuses if busy unless \fB--force\fR), creates or starts the target,
+waits for \fI/health\fR, and optionally loads \fImodel\fR.
+.TP
+.BR create " " \fIengine\fR " [" \fImodel\fR "] [" \fIoptions\fR ]
+Create and start a container for \fIengine\fR (use \fB--replace\fR to recreate an existing container;
+supports \fB--dry-run\fR).
+.TP
+.BR start " " \fIengine\fR " [" \fImodel\fR "] [" \fIoptions\fR ]
+Start an existing container (auto-creates unless \fB--no-create\fR; supports \fB--dry-run\fR).
+.TP
+.BR stop " " \fIengine\fR " [" --force ]
+Stop a running container after verifying no requests are in flight (override with \fB--force\fR).
+.TP
+.BR restart " " \fIengine\fR " [" \fImodel\fR "] [" --force "] [" --dry-run "] [" --health-timeout " " \fIS\fR ]
+Re-render configuration, idle-check, restart an existing container, wait for \fI/health\fR,
+and optionally load \fImodel\fR.
+.TP
+.BR update " " \fIengine\fR " [" --image " " \fIREF\fR "] [" --start | --no-start "] [" --reset-args "] [" --dry-run ]
+Pull the configured (or \fB--image\fR) image plus the most recent matching version tag for floating tags
+(\fB:latest\fR, \fB:server-rocm\fR, \fB:server-vulkan\fR) and update the container while preserving
+its prior running/stopped/not-created state.
+.TP
+.BR remove " (" rm ") " \fIengine\fR
+Force-remove an existing managed container.
+.TP
+.BR logs " " \fIengine\fR " [" --tail " " \fIN\fR "] [" -f | --follow ]
+Show recent container logs (default 50 lines) or stream live with \fB-f\fR.
+.TP
+.BR open " (" ui ") [" --print ]
+Open (or print) the active engine's Web UI on an isolated loopback origin
+(\fIhttp://127.0.0.1:<port>/\fR for llama.cpp vs \fIhttp://localhost:<port>/\fR for Radiance).
+.SS Model Control
+.TP
+.BR models " (" list ", " ls ") [" --reload "] [" --scan "] [" --json "] | " "models add " \fIowner/repo\fR " [" --include " " \fIPAT\fR "] [" --revision " " \fIREV\fR ]
+List models on the live engine, scan the Hugging Face cache (\fB--scan\fR), or start a detached
+background \fBhf download\fR into \fI<hf_cache>/hub\fR.
+.TP
+.BR load " " \fItarget\fR " [" --no-wait "] [" --timeout " " \fIS\fR "] [" --download-missing | --no-download ]
+Load a model by 1-based index or ID on the active engine. If configured but uncached, warns,
+offers a background \fBhf\fR download, and offers loading or switching to a cached alternative.
+.TP
+.BR unload " " \fItarget\fR " [" --park "] [" --no-wait "] [" --timeout " " \fIS\fR ]
+Unload a model (or park in host RAM on Radiance with \fB--park\fR).
+.TP
+.BR reload " [" \fItarget\fR "] [" --force-render "] [" --no-wait "] [" --timeout " " \fIS\fR ]
+Re-render and reload engine configuration, or cycle unload -> reload -> load for \fItarget\fR.
+.TP
+.BR parallel " " \fIN\fR " [" \fImodel\fR ]
+Adjust client concurrency live on Radiance (\fBmax-in-flight\fR) or re-render and reload \fIpresets.ini\fR
+on llama.cpp.
+.SS Inspection & Telemetry
+.TP
+.BR status " [" --json ]
+Show container states, published ports, live server reachability, active/sleeping/parked models,
+busy/idle status, and any active background HF downloads.
+.TP
+.BR hardware " (" hw ") [" --json ]
+Display detected AMD GPU hardware profile, GFX target, VRAM/RAM, parallelism, and tuning notes.
+.TP
+.BR capabilities " (" caps ", " help-all ") [" \fIcmd\fR "] [" --json ]
+Generate a complete CLI overview directly from the parser tree (or print full help for \fIcmd\fR).
+.TP
+.BR metrics " [" \fIengine\fR "] [" --out " " \fIDIR\fR "] [" --full "] [" --json ]
+Aggregate llama.cpp and Radiance container logs into consolidated Apache Parquet metrics and
+content-addressed configuration snapshots. Requires \fBpyarrow\fR.
+.SS Config & Shell
+.TP
+.BR config " " \fIinit\fR | \fImemory\fR | \fIrender\fR | \fIimport-webui\fR | \fIscan\fR | \fIshow\fR
+Initialize skeleton configuration, tune VRAM/RAM reserves, render \fIpresets.ini\fR / \fIradiance.yaml\fR
+(warns and omits uncached models unless \fB--download-missing\fR), import llama.cpp Web UI JSON,
+scan HF cache, or display resolved configuration (\fBconfig show --json\fR).
+.TP
+.BR completion " " \fIbash\fR | \fIzsh\fR | \fIfish\fR | \fIinstall\fR " [" --shell " " \fIauto\fR|\fIbash\fR|\fIzsh\fR|\fIfish\fR ]
+Print dynamic completion scripts (with guarded \fBlha\fR alias) or install user-local completion
+for the detected shell.
+.SH OPTIONS
+.SS Global Options (usable before or after any subcommand)
+.TP
+.BR --host " " \fIHOST\fR
+Server API host (default: \fB127.0.0.1\fR).
+.TP
+.BR --port " " \fIPORT\fR
+Shared server API / container port (default: \fB8080\fR).
+.TP
+.BR --hf-cache " " \fIPATH\fR
+Host Hugging Face cache directory (default: \fI~/.cache/huggingface\fR).
+.TP
+.BR --preset-file " " \fIFILE\fR
+Preset filename inside the HF cache (default: \fIpresets.ini\fR).
+.TP
+.BR --config " " \fIPATH\fR
+Master \fImodels-config.yaml\fR path.
+.TP
+.BR --hardware-profile " " \fIauto\fR|\fIr9700\fR|\fIstrix-halo\fR|\fIgeneric\fR
+Override auto-detected AMD hardware profile.
+.TP
+.BR --runtime " " \fIauto\fR|\fIpodman\fR|\fIdocker\fR
+Container runtime selection (Podman preferred, Docker fallback).
+.TP
+.B --version
+Print version and git commit provenance (including release date, commits ahead of last release,
+and \fB--dirty\fR when working tree has uncommitted changes).
+.SS Shared Container Options
+.TP
+.BR --gpu ", " --device " " \fIINDEX\fR|\fIapu\fR|\fIcpu\fR|\fIauto\fR
+Unified compute device selector across engines (\fBROCR_VISIBLE_DEVICES\fR on ROCm/Radiance,
+\fBGGML_VK_VISIBLE_DEVICES\fR on Vulkan, CPU-only mode with \fB--gpu cpu\fR on llama.cpp,
+Strix Halo profile with \fB--gpu apu\fR).
+.TP
+.B --dry-run
+Print the resolved container command and generated configuration path without executing.
+.TP
+.BR --parallel ", " -P " " \fIN\fR
+Override client concurrency slots.
+.TP
+.BR --lan ", " --allow-keyless-lan
+Bind \fB0.0.0.0\fR instead of loopback (Radiance requires \fBRADIANCE_API_KEY\fR unless
+\fB--allow-keyless-lan\fR is set).
+.TP
+.BR --download-missing ", " --no-download
+Non-interactively start or suppress background \fBhf\fR downloads for uncached models.
+.SH ENGINES
+.TP
+.B llama-rocm " (alias: " rocm ")"
+llama.cpp server on AMD ROCm (\fI/dev/kfd\fR, \fI/dev/dri\fR).
+.TP
+.B llama-vulkan " (alias: " vulkan ")"
+llama.cpp server on Vulkan (\fI/dev/dri\fR).
+.TP
+.B radiance
+Radiance multi-model fleet server on AMD ROCm (\fI/dev/kfd\fR, \fI/dev/dri\fR).
+.SH HARDWARE PROFILES
+.TP
+.B r9700
+AMD Radeon AI PRO R9700 (\fBgfx1201\fR, 32 GiB discrete VRAM; default parallel 4, 2048 MiB VRAM reserve).
+.TP
+.B strix-halo
+AMD Ryzen AI Max / Strix Halo (\fBgfx1151\fR unified memory APU; strips CPU tensor offloads,
+sets ROCm UMA env vars, Radiance \fBplacement: vram\fR, 4096 MiB headroom).
+.TP
+.B generic
+Fallback AMD GPU profile (default parallel 3, 2048 MiB VRAM reserve).
+.SH CONFIGURATION
+Master YAML lives at \fI$XDG_CONFIG_HOME/llama-handler/models-config.yaml\fR
+(default \fI~/.config/llama-handler/models-config.yaml\fR).
+Generated files are written atomically to:
+.IP \(bu 2
+\fI<hf_cache>/presets.ini\fR (llama.cpp router presets, resolved strictly to local files under
+\fI/root/.cache/huggingface/hub/\fR)
+.IP \(bu 2
+\fI$XDG_CONFIG_HOME/llama-handler/generated/radiance.yaml\fR (Radiance fleet config, resolved strictly
+to \fI/models/\fR)
+.IP \(bu 2
+\fI$XDG_CONFIG_HOME/llama-handler/generated/llama-webui.json\fR (when \fBllama.webui\fR is set)
+.SH ENVIRONMENT
+.TP
+.B LLAMA_HANDLER_HOST
+Default inference server host (\fB127.0.0.1\fR).
+.TP
+.B LLAMA_HANDLER_PORT
+Default shared TCP port (\fB8080\fR).
+.TP
+.B LLAMA_HANDLER_HF_CACHE
+Host Hugging Face cache directory (\fI~/.cache/huggingface\fR).
+.TP
+.B LLAMA_HANDLER_CONFIG
+Master \fImodels-config.yaml\fR path.
+.TP
+.B LLAMA_HANDLER_METRICS_DIR
+Parquet metrics and config snapshot directory.
+.TP
+.B LLAMA_HANDLER_HEALTH_TIMEOUT
+Override post-start \fI/health\fR timeout in seconds (default 30s llama, 45s radiance).
+.TP
+.B LLAMA_HANDLER_RUNTIME
+Container runtime override (\fBauto\fR, \fBpodman\fR, \fBdocker\fR).
+.TP
+.B LLAMA_HANDLER_NON_INTERACTIVE
+Set to \fB1\fR/\fBtrue\fR/\fByes\fR to disable interactive TTY prompts.
+.TP
+.B LLAMA_HANDLER_ROCM_IMAGE ", " LLAMA_HANDLER_VULKAN_IMAGE
+Override llama.cpp ROCm or Vulkan container images.
+.TP
+.B RADIANCE_IMAGE
+Override the Radiance container image (when unset in YAML).
+.TP
+.B RADIANCE_API_KEY
+Optional Radiance API key (required for \fB--lan\fR unless \fB--allow-keyless-lan\fR).
+.TP
+.B RADIANCE_GPU ", " RADIANCE_SECCOMP
+Fallback Radiance GPU index and seccomp policy.
+.TP
+.B NO_COLOR ", " FORCE_COLOR
+Disable or force ANSI terminal colors (honors https://no-color.org/).
+.SH EXAMPLES
+.nf
+llama-handler completion install
+lha use llama-rocm qwen4-35b-a3b-gguf --gpu 0
+lha start radiance --parallel 4 --dry-run
+lha status --json
+lha update radiance
+lha --version
+.fi
+.SH FILES
+.TP
+.I ~/.config/llama-handler/models-config.yaml
+Master configuration file.
+.TP
+.I ~/.config/llama-handler/generated/radiance.yaml
+Generated Radiance fleet configuration.
+.TP
+.I ~/.cache/huggingface/presets.ini
+Generated llama.cpp router presets file.
+.TP
+.I ~/.cache/huggingface/hub/
+Shared Hugging Face model cache mounted read-only into containers.
+.SH SEE ALSO
+.BR podman (1),
+.BR docker (1)

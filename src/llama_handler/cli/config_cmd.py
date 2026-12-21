@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.resources
+import json
 from pathlib import Path
 
 from llama_handler.cli.helpers import (
@@ -146,6 +147,48 @@ def cmd_config(args: argparse.Namespace) -> None:
     if action == "show":
         res = cfg.memory_reserves
         eff_cap = res.effective_container_ram_mib(cfg.hardware.ram_mib)
+        models = cfg.raw.get("models") or {}
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "config_path": str(cfg.path),
+                        "hardware": {
+                            "profile": cfg.hardware.name,
+                            "label": cfg.hardware.label,
+                            "unified_memory": cfg.hardware.unified_memory,
+                        },
+                        "parallel": cfg.parallel,
+                        "memory_reserves": {
+                            "min_vram_free_mib": res.min_vram_free_mib,
+                            "min_ram_free_mib": res.min_ram_free_mib,
+                            "max_llm_ram_mib": res.max_llm_ram_mib,
+                            "effective_container_ram_mib": eff_cap,
+                        },
+                        "paths": {
+                            "hf_cache": str(cfg.hf_cache),
+                            "presets_path": str(cfg.presets_path),
+                            "radiance_config_path": str(cfg.radiance_config_path),
+                            "llama_webui_config_path": (
+                                str(cfg.llama_webui_config_path)
+                                if get_llama_webui_settings(cfg) is not None
+                                else None
+                            ),
+                        },
+                        "models": [
+                            {
+                                "key": k,
+                                "engines": list(entry.get("engines") or []),
+                                "enabled": entry.get("enabled", True) is not False,
+                            }
+                            for k, entry in models.items()
+                            if isinstance(entry, dict)
+                        ],
+                    },
+                    indent=2,
+                )
+            )
+            return
         cap_s = f"{eff_cap} MiB ({eff_cap / 1024:.1f} GiB)" if eff_cap is not None else "unlimited"
         max_cfg_s = (
             f"{res.max_llm_ram_mib} MiB ({res.max_llm_ram_mib / 1024:.1f} GiB)"
@@ -163,7 +206,6 @@ def cmd_config(args: argparse.Namespace) -> None:
         if get_llama_webui_settings(cfg) is not None:
             print(f"llama-webui.json: {cfg.llama_webui_config_path}")
         print(f"radiance.yaml:    {cfg.radiance_config_path}")
-        models = cfg.raw.get("models") or {}
         print(f"Configured models ({len(models)}):")
         for k, entry in models.items():
             if not isinstance(entry, dict):

@@ -26,18 +26,19 @@ Optional tools: `pyarrow` (`pacman -S python-pyarrow`) for `metrics`; `hf`
 ## Quickstart
 
 ```sh
+llama-handler completion install             # install Bash/Zsh/Fish tab-completion + guarded `lha` alias
 llama-handler hardware                       # detected AMD GPU profile & defaults
 llama-handler config init                    # create models-config.yaml + VRAM/RAM reserve prompt
 llama-handler config scan                    # discover cached GGUF / RAD / checkpoint models
 llama-handler models add owner/repo          # background HF download into shared cache
-llama-handler use llama-rocm                 # start llama-rocm (stops other engine if idle)
-llama-handler use radiance                   # switch to Radiance (stops llama if idle, waits on TIME_WAIT)
-llama-handler status                         # containers, active engine, loaded/sleeping models
-llama-handler models                         # list models on whichever engine is live
-llama-handler load 1                         # load by index or exact model ID
-llama-handler parallel 4                     # adjust client parallelism (live on Radiance)
-llama-handler metrics                        # incremental Parquet performance metrics -> ~/.config/llama-handler/metrics/
-llama-handler capabilities                   # full argparse-generated CLI overview
+lha use llama-rocm qwen4-35b-a3b-gguf        # start llama-rocm & load model (stops sibling if idle)
+lha use radiance --parallel 4                # switch to Radiance (waits on TIME_WAIT)
+lha status --json                            # containers, active engine, loaded/sleeping models
+lha models                                   # list models on whichever engine is live
+lha load 1                                   # load by index or exact model ID
+lha parallel 4                               # adjust client parallelism (live on Radiance)
+lha metrics                                  # incremental Parquet metrics -> ~/.config/llama-handler/metrics/
+lha --version                                # release/commit provenance (hash, +N commits, --dirty, date)
 ```
 
 ## Targets
@@ -86,24 +87,28 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 
 | Command | Summary |
 |---|---|
-| `capabilities` (`caps`, `help-all`) `[cmd]` | Generated CLI overview or full help for one command |
+| `capabilities` (`caps`, `help-all`) `[cmd]` `[--json]` | Generated CLI overview (or JSON) or full help for one command |
 | `hardware` (`hw`) `[--json]` | Detected AMD GPU profile (`r9700`, `strix-halo`, `generic`) |
-| `status` | Container states, published ports, active engine, isolated Web UI URL, loaded/sleeping models, busy/idle, and active background HF downloads |
+| `status` `[--json]` | Container states, published ports, active engine, isolated Web UI URL, loaded/sleeping models, busy/idle, and active background HF downloads |
 | `open` (`ui`) `[--print]` | Open active engine's Web UI on an isolated loopback origin (`127.0.0.1` llama vs `localhost` Radiance) |
-| `use` (`switch`) `<target>` | Switch engine: handle missing models, stop idle sibling, create/start target, wait for `/health` |
-| `create <target>` | Create + start (`--replace`, `--parallel`, `--lan`, `--restart`, `--memory-margin`, `--max-ram-gb`, `--no-webui`, `--health-timeout`, `--gpu`, `--seccomp`, `--extra`, `--download-missing`, `--no-download`) |
-| `start` / `stop` / `restart` / `remove` (`rm`) | Container lifecycle (idle-checked; `--force` overrides; `start --no-create`) |
+| `use` (`switch`) `<target> [model]` | Switch engine: handle missing models, stop idle sibling, create/start target, wait for `/health`, optionally load `[model]` (`--dry-run`) |
+| `create <target> [model]` | Create + start (`--replace`, `--parallel`, `--gpu/--device`, `--lan`, `--restart`, `--memory-margin`, `--max-ram-gb`, `--no-webui`, `--health-timeout`, `--seccomp`, `--extra`, `--download-missing`, `--no-download`, `--dry-run`) |
+| `start` / `stop` / `restart` / `remove` (`rm`) | Container lifecycle (idle-checked; `--force`, `--dry-run`; optional `[model]` on `start`/`restart`; `start --no-create`) |
 | `logs <target> [--tail N] [-f]` | Tail or follow container logs |
 | `metrics [target] [--out DIR] [--full] [--json]` | Consolidated incremental (or `--full`) Parquet metrics + content-addressed config snapshots |
-| `update <target> [--image REF] [--start\|--no-start] [--reset-args]` | Pull image + latest version tag and update container preserving prior state (running/stopped/not-created; idle-checked; replays saved podman args unless `--reset-args`) |
+| `update <target> [--image REF] [--start\|--no-start] [--reset-args] [--dry-run]` | Pull image + latest version tag and update container preserving prior state (running/stopped/not-created; idle-checked; replays saved podman args unless `--reset-args`) |
 | `models` (`list`, `ls`) | List active models (`--json`, `--reload`), `--scan` HF cache, or `models add <owner/repo> [--include] [--revision]` |
 | `load` / `unload` / `reload [target]` | Model lifecycle across llama.cpp & Radiance (`unload --park` parks in RAM on Radiance) |
 | `parallel <N> [model]` | Live `max-in-flight` on Radiance, or re-render + reload `presets.ini` on llama.cpp |
-| `config init\|memory\|render\|import-webui\|scan\|show` | Init skeleton, tune VRAM/RAM reserves, render configs (warn-and-omit uncached models; `--download-missing`), import llama Web UI JSON, scan HF cache, show resolved config |
+| `config init\|memory\|render\|import-webui\|scan\|show` | Init skeleton, tune VRAM/RAM reserves, render configs (warn-and-omit uncached models; `--download-missing`), import llama Web UI JSON, scan HF cache, show resolved config (`--json`) |
+| `completion bash\|zsh\|fish\|install` | Dynamic context-aware tab-completion (engine-filtered models, live-probed hardware) and collision-safe `lha` shell alias |
 
 Global flags usable **before or after** any subcommand: `--host`, `--port`,
-`--hf-cache`, `--preset-file`, `--config`, `--hardware-profile`, `--runtime`
-(`--version` prints the CLI version).
+`--hf-cache`, `--preset-file`, `--config`, `--hardware-profile`, `--runtime`.
+`--version` prints version + git commit provenance (e.g. `llama-handler 0.2.1 (964d15d 2026-12-14)`
+on releases, or `llama-handler 0.2.1 (347fdd9 +3 commits --dirty 2026-12-21)` on dev builds).
+Honors `NO_COLOR` / `FORCE_COLOR`, provides "Did you mean …?" typo suggestions, and ships
+`docs/man/llama-handler.1` (`man llama-handler`).
 
 ## Hardware Profiles
 

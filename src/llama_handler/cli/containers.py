@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
@@ -32,11 +33,65 @@ from llama_handler.container import (
 from llama_handler.engines import (
     check_engine_busy,
     engine_webui_url,
+    fetch_models_raw,
+    load_model,
+    normalize_models,
+    resolve_model,
     set_radiance_parallel,
     wait_for_server,
 )
 from llama_handler.hardware import DEFAULT_MIN_VRAM_FREE_MIB, detect_hardware
 from llama_handler.images import pull_image_with_version_tag, short_image_id
+
+
+def _resolve_model_selector_for_target(args: argparse.Namespace, target: str, selector: str) -> str:
+    """Map a `models-config.yaml` key (e.g. `qwen4-35b-a3b-gguf`) to its engine model ID when applicable."""
+    cfg = _maybe_load_config(args, required=False)
+    if cfg is None:
+        return selector
+    models_map = cfg.raw.get("models")
+    if not isinstance(models_map, dict) or selector not in models_map:
+        return selector
+    entry = models_map[selector]
+    if not isinstance(entry, dict):
+        return selector
+    if TARGETS[target]["engine"] == "radiance":
+        rad = entry.get("radiance")
+        if isinstance(rad, dict) and rad.get("id"):
+            return str(rad["id"])
+    else:
+        llama = entry.get("llama")
+        if isinstance(llama, dict):
+            return str(llama.get("preset_name") or llama.get("hf-repo") or selector)
+    return selector
+
+
+def _load_optional_model(args: argparse.Namespace, target: str, eff_port: int) -> None:
+    """If an optional positional `[model]` was supplied to use/start/restart/create, load it."""
+    model_arg = getattr(args, "model", None)
+    if not model_arg:
+        return
+    engine = TARGETS[target]["engine"]
+    selector = _resolve_model_selector_for_target(args, target, str(model_arg))
+    live = normalize_models(fetch_models_raw(args.host, eff_port, engine), engine)
+    chosen = resolve_model(live, selector)
+    if chosen.status in {"loaded", "resident"}:
+        print(f"Model already {chosen.status}: {chosen.id}")
+        return
+    print(f"Loading {chosen.id} on {engine}...")
+    final = load_model(args.host, eff_port, engine, chosen.id)
+    if final is not None:
+        print(f"Model {chosen.id}: {final}")
+
+
+def _effective_hardware_override(args: argparse.Namespace) -> str | None:
+    hw_override = getattr(args, "hardware_profile", None)
+    if hw_override:
+        return hw_override
+    gpu_val = getattr(args, "gpu", None)
+    if isinstance(gpu_val, str) and gpu_val.strip().lower() == "apu":
+        return "strix-halo"
+    return None
 
 
 def _do_create(
@@ -47,14 +102,19 @@ def _do_create(
     start: bool = True,
     image_override: str | None = None,
 ) -> None:
-    _ensure_first_run_memory_setup(args)
+    dry_run = bool(getattr(args, "dry_run", False))
+    if not dry_run:
+        _ensure_first_run_memory_setup(args)
     tcfg = TARGETS[target]
     name = tcfg["container"]
+    hw_override = _effective_hardware_override(args)
+    if hw_override and getattr(args, "hardware_profile", None) is None:
+        args.hardware_profile = hw_override
     cfg, generated_path = _prepare_target_config(
         target, args, force_render=getattr(args, "force_render", False)
     )
 
-    if check_missing and cfg is not None:
+    if check_missing and not dry_run and cfg is not None:
         res = handle_missing_models_for_target(target, cfg, args)
         if res.action == "exit_clean":
             return
@@ -62,18 +122,18 @@ def _do_create(
             _use_target(args, res.target, check_missing=False)
             return
 
-    if container_exists(name):
+    if not dry_run and container_exists(name):
         if not args.replace:
             die(f"container '{name}' already exists (use --replace or `update {target}`)")
         print(f"Removing existing container '{name}'...")
         run_cmd([get_runtime(), "rm", "-f", name])
 
-    if start:
+    if start and not dry_run:
         # Stop any other running engine container if idle; refuse with warning if busy.
         stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
 
     if tcfg["engine"] == "radiance":
-        hw = cfg.hardware if cfg else detect_hardware(getattr(args, "hardware_profile", None))
+        hw = cfg.hardware if cfg else detect_hardware(hw_override)
         mem_limit_mib = _effective_mem_limit_mib(args, cfg, hw)
         cmd = build_radiance_create_cmd(
             port=args.port,
@@ -92,7 +152,7 @@ def _do_create(
         )
         image_label = image_override or get_radiance_image(cfg)
     else:
-        hw = cfg.hardware if cfg else detect_hardware(getattr(args, "hardware_profile", None))
+        hw = cfg.hardware if cfg else detect_hardware(hw_override)
         hf_cache = cfg.hf_cache if cfg else Path(args.hf_cache)
         try:
             preset_rel = str(generated_path.relative_to(hf_cache))
@@ -128,8 +188,18 @@ def _do_create(
             no_webui=no_webui,
             start=start,
             image_override=image_override,
+            gpu_index=getattr(args, "gpu", None),
         )
         image_label = image_override or tcfg["image"]
+
+    if dry_run:
+        action_lbl = "create+start" if start else "create (stopped)"
+        print(f"[dry-run] {action_lbl} '{name}' ({target}, image: {image_label})")
+        print(f"  Config:  {generated_path}")
+        print(f"  Command: {shlex.join(cmd)}")
+        if getattr(args, "model", None):
+            print(f"  Model:   would load '{args.model}' after /health passes")
+        return
 
     if not start:
         print(f"Creating '{name}' ({image_label}) in stopped state...")
@@ -144,6 +214,7 @@ def _do_create(
     print(f"Container '{name}' ({target}) started on http://{args.host}:{args.port}")
     if tcfg["engine"] == "radiance" or not bool(getattr(args, "no_webui", False) or get_llama_no_webui(cfg)):
         print(f"Web UI: {engine_webui_url(args.host, args.port, tcfg['engine'])}")
+    _load_optional_model(args, target, args.port)
 
 
 def _wait_healthy_or_die(name: str, host: str, port: int, timeout: float = 30.0) -> None:
@@ -175,24 +246,31 @@ def cmd_create(args: argparse.Namespace) -> None:
 
 def _use_target(args: argparse.Namespace, target: str, *, check_missing: bool = True) -> None:
     """Switch to `target`: handle missing models, stop other engines if idle, start or create."""
+    dry_run = bool(getattr(args, "dry_run", False))
     tcfg = TARGETS[target]
     name = tcfg["container"]
     info = container_info(name)
 
     # Always refresh generated config (respecting presets.ini mtime guard unless --parallel/--force-render).
-    cfg, _ = _prepare_target_config(target, args, force_render=getattr(args, "force_render", False))
+    cfg, gen_path = _prepare_target_config(target, args, force_render=getattr(args, "force_render", False))
 
     if info and info.get("State", {}).get("Running") and not getattr(args, "replace", False):
         # Already running! If --parallel was explicitly passed on Radiance, apply live.
         eff_port = (host_ports_from_info(info) or [args.port])[0]
+        if dry_run:
+            print(f"[dry-run] '{name}' ({target}) is already running on http://{args.host}:{eff_port}")
+            if getattr(args, "model", None):
+                print(f"  Model:   would load '{args.model}'")
+            return
         if getattr(args, "parallel", None) is not None and tcfg["engine"] == "radiance":
             set_radiance_parallel(args.host, eff_port, args.parallel)
             print(f"'{name}' is already running; updated live max-in-flight to {args.parallel}.")
         else:
             print(f"'{name}' ({target}) is already running on http://{args.host}:{eff_port}.")
+        _load_optional_model(args, target, eff_port)
         return
 
-    if check_missing and cfg is not None:
+    if check_missing and not dry_run and cfg is not None:
         res = handle_missing_models_for_target(target, cfg, args)
         if res.action == "exit_clean":
             return
@@ -204,6 +282,15 @@ def _use_target(args: argparse.Namespace, target: str, *, check_missing: bool = 
         _do_create(args, target, check_missing=False)
         return
 
+    if dry_run:
+        cmd = [get_runtime(), "start", name]
+        print(f"[dry-run] start existing container '{name}' ({target})")
+        print(f"  Config:  {gen_path}")
+        print(f"  Command: {shlex.join(cmd)}")
+        if getattr(args, "model", None):
+            print(f"  Model:   would load '{args.model}' after /health passes")
+        return
+
     # Container exists but is stopped: stop any other running engine (idle-gated), then start.
     stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
     eff_port = (host_ports_from_info(info) or [args.port])[0]
@@ -211,18 +298,22 @@ def _use_target(args: argparse.Namespace, target: str, *, check_missing: bool = 
     run_cmd([get_runtime(), "start", name])
     _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
+    _load_optional_model(args, target, eff_port)
 
 
 def cmd_use(args: argparse.Namespace) -> None:
     """One-command engine switcher: stop other engines if idle, start (or create) target."""
-    _ensure_first_run_memory_setup(args)
+    if not getattr(args, "dry_run", False):
+        _ensure_first_run_memory_setup(args)
     target = resolve_target(args.target)
     _use_target(args, target, check_missing=True)
 
 
 def cmd_start(args: argparse.Namespace) -> None:
     """Start target container (stopping other engines if idle; auto-creating if missing when --create)."""
-    _ensure_first_run_memory_setup(args)
+    dry_run = bool(getattr(args, "dry_run", False))
+    if not dry_run:
+        _ensure_first_run_memory_setup(args)
     target = resolve_target(args.target)
     name = TARGETS[target]["container"]
     info = container_info(name)
@@ -232,7 +323,16 @@ def cmd_start(args: argparse.Namespace) -> None:
             return
         die(f"container '{name}' does not exist; run `llama-handler create {target}` or `use {target}` first")
 
-    cfg, _ = _prepare_target_config(target, args)
+    cfg, gen_path = _prepare_target_config(target, args)
+    if dry_run:
+        cmd = [get_runtime(), "start", name]
+        print(f"[dry-run] start '{name}' ({target})")
+        print(f"  Config:  {gen_path}")
+        print(f"  Command: {shlex.join(cmd)}")
+        if getattr(args, "model", None):
+            print(f"  Model:   would load '{args.model}' after /health passes")
+        return
+
     if cfg is not None:
         res = handle_missing_models_for_target(target, cfg, args)
         if res.action == "exit_clean":
@@ -247,6 +347,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     run_cmd([get_runtime(), "start", name])
     _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
+    _load_optional_model(args, target, eff_port)
 
 
 def cmd_stop(args: argparse.Namespace) -> None:
@@ -274,7 +375,15 @@ def cmd_restart(args: argparse.Namespace) -> None:
     info = container_info(name)
     if not info:
         die(f"container '{name}' does not exist; run `llama-handler create {target}` first")
-    _prepare_target_config(target, args, warn_missing=True)
+    _, gen_path = _prepare_target_config(target, args, warn_missing=True)
+    if getattr(args, "dry_run", False):
+        cmd = [get_runtime(), "restart", name]
+        print(f"[dry-run] restart '{name}' ({target})")
+        print(f"  Config:  {gen_path}")
+        print(f"  Command: {shlex.join(cmd)}")
+        if getattr(args, "model", None):
+            print(f"  Model:   would load '{args.model}' after /health passes")
+        return
     if info.get("State", {}).get("Running") and not getattr(args, "force", False):
         eff_port = (host_ports_from_info(info) or [args.port])[0]
         busy = check_engine_busy(args.host, eff_port, tcfg["engine"])
@@ -286,6 +395,7 @@ def cmd_restart(args: argparse.Namespace) -> None:
     eff_port = (host_ports_from_info(info) or [args.port])[0]
     _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Restarted '{name}' ({target}) on http://{args.host}:{eff_port}")
+    _load_optional_model(args, target, eff_port)
 
 
 def cmd_remove(args: argparse.Namespace) -> None:
@@ -398,6 +508,27 @@ def cmd_update(args: argparse.Namespace) -> None:
 
     if existed and (not saved_cmd or args.reset_args):
         _prepare_target_config(target, args, force_render=True, warn_missing=True)
+
+    if getattr(args, "dry_run", False):
+        print(f"[dry-run] update '{name}' ({target})")
+        print(f"  Pull:    {shlex.join([rt, 'pull', image])} (+ latest matching version tag if floating)")
+        if not existed:
+            if should_start:
+                _do_create(args, target, check_missing=False, start=True, image_override=image)
+            else:
+                print(f"  State:   container '{name}' does not exist; would only pull image")
+            return
+        if saved_cmd and not args.reset_args:
+            replayed_cmd = rewrite_create_command(
+                saved_cmd,
+                start=should_start,
+                old_image=prev_image_name,
+                new_image=image,
+            )
+            print(f"  Command: {shlex.join(replayed_cmd)}")
+        else:
+            _do_create(args, target, check_missing=False, start=should_start, image_override=image)
+        return
 
     pull_res = pull_image_with_version_tag(rt, image)
     ver_note = f" (version tag: {pull_res.version_tag})" if pull_res.version_tag else ""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import os
 import time
 import urllib.parse
@@ -193,7 +194,9 @@ def resolve_model(models: list[ModelInfo], selector: str) -> ModelInfo:
         if idx < 1 or idx > len(models):
             die(f"model number {idx} out of range (1..{len(models)}). Run `llama-handler models`.")
         return models[idx - 1]
-    die(f"model '{selector}' not found. Run `llama-handler models` to list available models.")
+    matches = difflib.get_close_matches(selector, [m.id for m in models], n=3, cutoff=0.45)
+    hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+    die(f"model '{selector}' not found.{hint} Run `llama-handler models` to list available models.")
 
 
 # ---------------------------------------------------------------------------
