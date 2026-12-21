@@ -9,6 +9,19 @@ config schema evolve; `1.0.0` once declared stable).
 ## [Unreleased]
 
 ### Added
+- **State-preserving `update` & latest version-tag pulling (#78)**:
+  - `llama-handler update <target>` now preserves prior container state instead of unconditionally
+    starting the updated container or stopping sibling engines: stopped containers are recreated
+    in stopped state (`<runtime> create`), non-existent targets only pull the image, and running
+    targets are idle-checked first (refused if busy unless `--force`), recreated, started, and
+    health-gated. Added `--start`, `--no-start`, and `--image` flags.
+  - Added OCI Distribution v2 tag discovery (`src/llama_handler/images.py`) so floating tags
+    (`:latest`, `:server-rocm`, `:server-vulkan`) also resolve and pull their most recent matching
+    version tag (`vX.Y.Z`, `server-rocm-bNNNN`, `server-vulkan-bNNNN`), deduplicated by digest,
+    with before/after digest reporting, no-op skip when already up to date, and graceful fallback
+    when registry tag listing is unavailable.
+  - Podman `CreateCommand` replay now updates the image reference and converts `run -d` ↔ `create`
+    cleanly without requiring `--reset-args` just to switch tags or preserve stopped state.
 - **HF-only model downloads & guided missing-model workflow (#76)**:
   - All Radiance and llama.cpp models are resolved strictly from `<hf_cache>/hub` and downloaded
     solely via the `hf` CLI (`hf download --cache-dir <hf_cache>/hub`); containers mount the HF

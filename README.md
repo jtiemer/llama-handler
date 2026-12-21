@@ -95,7 +95,7 @@ Master config: `~/.config/llama-handler/models-config.yaml` (skeleton:
 | `start` / `stop` / `restart` / `remove` (`rm`) | Container lifecycle (idle-checked; `--force` overrides; `start --no-create`) |
 | `logs <target> [--tail N] [-f]` | Tail or follow container logs |
 | `metrics [target] [--out DIR] [--full] [--json]` | Consolidated incremental (or `--full`) Parquet metrics + content-addressed config snapshots |
-| `update <target> [--reset-args]` | Pull image & recreate (replays saved podman args unless `--reset-args`; warns on ignored flags) |
+| `update <target> [--image REF] [--start\|--no-start] [--reset-args]` | Pull image + latest version tag and update container preserving prior state (running/stopped/not-created; idle-checked; replays saved podman args unless `--reset-args`) |
 | `models` (`list`, `ls`) | List active models (`--json`, `--reload`), `--scan` HF cache, or `models add <owner/repo> [--include] [--revision]` |
 | `load` / `unload` / `reload [target]` | Model lifecycle across llama.cpp & Radiance (`unload --park` parks in RAM on Radiance) |
 | `parallel <N> [model]` | Live `max-in-flight` on Radiance, or re-render + reload `presets.ini` on llama.cpp |

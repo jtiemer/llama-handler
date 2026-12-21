@@ -315,6 +315,57 @@ def stop_other_running_targets(
         run_cmd([rt, "stop", cname])
 
 
+def rewrite_create_command(
+    saved_cmd: list[str],
+    *,
+    start: bool = True,
+    old_image: str | None = None,
+    new_image: str | None = None,
+) -> list[str]:
+    """Rewrite a saved Podman `CreateCommand` to toggle `run -d` vs `create` and update its image."""
+    cmd = list(saved_cmd)
+    if len(cmd) < 2:
+        return cmd
+
+    def _matches_image(tok: str, ref: str) -> bool:
+        if tok == ref:
+            return True
+        if ref.startswith("docker.io/") and tok == ref[len("docker.io/") :]:
+            return True
+        return tok.startswith("docker.io/") and tok[len("docker.io/") :] == ref
+
+    # Locate the image argument index first so we only rewrite flags before it (never engine args).
+    img_idx: int | None = None
+    if old_image:
+        for i in range(2, len(cmd)):
+            if _matches_image(cmd[i], old_image):
+                img_idx = i
+                break
+
+    if new_image and img_idx is not None:
+        cmd[img_idx] = new_image
+
+    subcmd = cmd[1]
+    if not start and subcmd == "run":
+        cmd[1] = "create"
+        # Strip `-d` / `--detach` flags before the image argument.
+        limit = img_idx if img_idx is not None else len(cmd)
+        rewritten = cmd[:2]
+        for tok in cmd[2:limit]:
+            if tok in {"-d", "--detach"}:
+                continue
+            rewritten.append(tok)
+        rewritten.extend(cmd[limit:])
+        return rewritten
+
+    if start and subcmd == "create":
+        cmd[1] = "run"
+        cmd.insert(2, "-d")
+        return cmd
+
+    return cmd
+
+
 def build_llama_create_cmd(
     target: str,
     *,
@@ -331,22 +382,25 @@ def build_llama_create_cmd(
     webui_config_path: Path | None = None,
     no_webui: bool = False,
     runtime: str | None = None,
+    start: bool = True,
+    image_override: str | None = None,
 ) -> list[str]:
-    """Build `<runtime> run -d ...` argv for `llama-rocm` or `llama-vulkan`."""
+    """Build `<runtime> run -d ...` (or `create ...` when `start=False`) argv for llama.cpp."""
     rt = runtime or get_runtime()
     cfg = TARGETS[target]
+    image = image_override or cfg["image"]
     cache_path = str(hf_cache.expanduser().resolve())
-    cmd: list[str] = [
-        rt,
-        "run",
-        "-d",
-        "--name",
-        cfg["container"],
-        "--label",
-        f"llama-handler.target={target}",
-        "--label",
-        f"llama-handler.port={port}",
-    ]
+    cmd: list[str] = [rt, "run", "-d"] if start else [rt, "create"]
+    cmd.extend(
+        [
+            "--name",
+            cfg["container"],
+            "--label",
+            f"llama-handler.target={target}",
+            "--label",
+            f"llama-handler.port={port}",
+        ]
+    )
     for dev in cfg["devices"]:
         cmd.extend(["--device", dev])
     if cfg.get("needs_gpu_groups"):
@@ -377,7 +431,7 @@ def build_llama_create_cmd(
             f"{cache_path}:/root/.cache/huggingface:ro",
             "-p",
             f"{port}:8080" if lan else f"127.0.0.1:{port}:8080",
-            cfg["image"],
+            image,
             "--models-preset",
             f"/root/.cache/huggingface/{preset_file}",
             "--host",
@@ -422,8 +476,10 @@ def build_radiance_create_cmd(
     allow_keyless_lan: bool = False,
     memory_limit_mib: int | None = None,
     runtime: str | None = None,
+    start: bool = True,
+    image_override: str | None = None,
 ) -> list[str]:
-    """Build `<runtime> run -d ...` argv for the `radiance` fleet container.
+    """Build `<runtime> run -d ...` (or `create ...` when `start=False`) argv for `radiance`.
 
     Uses `--network host` so Radiance's loopback operator check works seamlessly
     without NAT masking the peer address, while binding `127.0.0.1` by default
@@ -431,7 +487,7 @@ def build_radiance_create_cmd(
     """
     rt = runtime or get_runtime()
     tcfg = TARGETS["radiance"]
-    image = get_radiance_image(cfg)
+    image = image_override or get_radiance_image(cfg)
     seccomp_setting = seccomp or get_radiance_seccomp(cfg)
     seccomp_opt = resolve_seccomp_opt(seccomp_setting)
 
@@ -451,21 +507,21 @@ def build_radiance_create_cmd(
     rad_cfg_path = str(radiance_config.expanduser().resolve())
     data_dir = str(bundled_data_path("gemma3.jinja").parent.resolve())
 
-    cmd: list[str] = [
-        rt,
-        "run",
-        "-d",
-        "--name",
-        tcfg["container"],
-        "--label",
-        "llama-handler.target=radiance",
-        "--label",
-        f"llama-handler.port={port}",
-        "--network",
-        "host",
-        "--stop-timeout",
-        "60",
-    ]
+    cmd: list[str] = [rt, "run", "-d"] if start else [rt, "create"]
+    cmd.extend(
+        [
+            "--name",
+            tcfg["container"],
+            "--label",
+            "llama-handler.target=radiance",
+            "--label",
+            f"llama-handler.port={port}",
+            "--network",
+            "host",
+            "--stop-timeout",
+            "60",
+        ]
+    )
     for dev in tcfg["devices"]:
         cmd.extend(["--device", dev])
     if tcfg.get("needs_gpu_groups"):

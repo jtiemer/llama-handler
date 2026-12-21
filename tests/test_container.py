@@ -367,3 +367,82 @@ def test_host_ports_preflight_fallback_and_shlex_extra(tmp_path: Path, monkeypat
     )
     assert "8080:8080" in cmd_lan
     assert "127.0.0.1:8080:8080" not in cmd_lan
+
+
+def test_build_cmds_stopped_create_mode_and_image_override(tmp_path: Path, monkeypatch):
+    rad_cfg = tmp_path / "radiance.yaml"
+    rad_cfg.write_text("server: {host: 127.0.0.1, port: 8080}\nmodels: {}\n")
+    monkeypatch.delenv("RADIANCE_API_KEY", raising=False)
+
+    llama_create = container.build_llama_create_cmd(
+        "llama-vulkan",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=None,
+        extra_args=[],
+        runtime="podman",
+        start=False,
+        image_override="ghcr.io/ggml-org/llama.cpp:server-vulkan-b5432",
+    )
+    assert llama_create[:2] == ["podman", "create"]
+    assert "-d" not in llama_create
+    assert "ghcr.io/ggml-org/llama.cpp:server-vulkan-b5432" in llama_create
+
+    rad_create = container.build_radiance_create_cmd(
+        port=8080,
+        hf_cache=tmp_path,
+        radiance_config=rad_cfg,
+        runtime="podman",
+        start=False,
+        image_override="docker.io/stilldeadcode/radiance:v0.6.1",
+    )
+    assert rad_create[:2] == ["podman", "create"]
+    assert "-d" not in rad_create
+    assert "docker.io/stilldeadcode/radiance:v0.6.1" in rad_create
+
+
+def test_rewrite_create_command_toggles_run_create_and_updates_image():
+    saved_run = [
+        "/usr/bin/podman",
+        "run",
+        "-d",
+        "--name",
+        "radiance",
+        "stilldeadcode/radiance:latest",
+        "--config",
+        "/etc/radiance/radiance.yaml",
+    ]
+    stopped = container.rewrite_create_command(
+        saved_run,
+        start=False,
+        old_image="docker.io/stilldeadcode/radiance:latest",
+        new_image="docker.io/stilldeadcode/radiance:v0.6.1",
+    )
+    assert stopped == [
+        "/usr/bin/podman",
+        "create",
+        "--name",
+        "radiance",
+        "docker.io/stilldeadcode/radiance:v0.6.1",
+        "--config",
+        "/etc/radiance/radiance.yaml",
+    ]
+
+    started = container.rewrite_create_command(
+        stopped,
+        start=True,
+        old_image="docker.io/stilldeadcode/radiance:v0.6.1",
+        new_image="docker.io/stilldeadcode/radiance:v0.7.0",
+    )
+    assert started == [
+        "/usr/bin/podman",
+        "run",
+        "-d",
+        "--name",
+        "radiance",
+        "docker.io/stilldeadcode/radiance:v0.7.0",
+        "--config",
+        "/etc/radiance/radiance.yaml",
+    ]

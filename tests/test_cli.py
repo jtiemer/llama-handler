@@ -50,6 +50,9 @@ def test_capabilities_lists_all_targets_and_commands(capsys):
 
 
 def test_update_replays_absolute_podman_and_warns_ignored_flags(monkeypatch, capsys):
+    from llama_handler.engines import BusyReport
+    from llama_handler.images import ImagePullResult
+
     executed: list[list[str]] = []
     saved_cmd = ["/usr/bin/podman", "run", "-d", "--name", "llama-rocm", "img"]
 
@@ -57,11 +60,21 @@ def test_update_replays_absolute_podman_and_warns_ignored_flags(monkeypatch, cap
         containers,
         "container_info",
         lambda name: {
+            "State": {"Running": True},
+            "ImageName": "img",
             "Config": {"CreateCommand": saved_cmd},
             "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
         },
     )
     monkeypatch.setattr(containers, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(containers, "check_engine_busy", lambda *a, **kw: BusyReport(False, 0, 0))
+    monkeypatch.setattr(
+        containers,
+        "pull_image_with_version_tag",
+        lambda rt, image: ImagePullResult(
+            image=image, before_id="sha256:old", after_id="sha256:new", version_tag="server-rocm-b5432"
+        ),
+    )
     monkeypatch.setattr(containers, "stop_other_running_targets", lambda *a, **kw: None)
     monkeypatch.setattr(containers, "wait_for_port_free", lambda *a, **kw: None)
     monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
@@ -72,8 +85,8 @@ def test_update_replays_absolute_podman_and_warns_ignored_flags(monkeypatch, cap
     cli.cmd_update(args)
 
     captured = capsys.readouterr()
-    # Replayed saved CreateCommand starting with /usr/bin/podman
-    assert saved_cmd in executed
+    # Replayed saved CreateCommand starting with /usr/bin/podman (with updated image ref)
+    assert any(cmd[:4] == ["/usr/bin/podman", "run", "-d", "--name"] for cmd in executed)
     # Warned about ignored rebuild-only flags with --reset-args hint
     assert "ignoring rebuild-only flag(s)" in captured.err
     assert "--lan" in captured.err
@@ -83,17 +96,28 @@ def test_update_replays_absolute_podman_and_warns_ignored_flags(monkeypatch, cap
 
 
 def test_update_replay_silent_when_no_rebuild_flags(monkeypatch, capsys):
+    from llama_handler.engines import BusyReport
+    from llama_handler.images import ImagePullResult
+
     saved_cmd = ["/usr/bin/podman", "run", "-d", "--name", "llama-rocm", "img"]
 
     monkeypatch.setattr(
         containers,
         "container_info",
         lambda name: {
+            "State": {"Running": True},
+            "ImageName": "img",
             "Config": {"CreateCommand": saved_cmd},
             "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
         },
     )
     monkeypatch.setattr(containers, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(containers, "check_engine_busy", lambda *a, **kw: BusyReport(False, 0, 0))
+    monkeypatch.setattr(
+        containers,
+        "pull_image_with_version_tag",
+        lambda rt, image: ImagePullResult(image=image, before_id="sha256:old", after_id="sha256:new"),
+    )
     monkeypatch.setattr(containers, "stop_other_running_targets", lambda *a, **kw: None)
     monkeypatch.setattr(containers, "wait_for_port_free", lambda *a, **kw: None)
     monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: None)
@@ -104,6 +128,160 @@ def test_update_replay_silent_when_no_rebuild_flags(monkeypatch, capsys):
     cli.cmd_update(args)
 
     assert "ignoring rebuild-only flag(s)" not in capsys.readouterr().err
+
+
+def test_update_preserves_stopped_and_not_created_states_without_disrupting_siblings(monkeypatch, capsys):
+    from llama_handler.images import ImagePullResult
+
+    executed: list[list[str]] = []
+    siblings_stopped: list[str] = []
+    health_checked: list[str] = []
+    pulled: list[str] = []
+
+    monkeypatch.setattr(containers, "get_runtime", lambda: "podman")
+    monkeypatch.setattr(containers, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(
+        containers,
+        "pull_image_with_version_tag",
+        lambda rt, image: (
+            pulled.append(image),
+            ImagePullResult(
+                image=image,
+                before_id="sha256:old1",
+                after_id="sha256:new2",
+                version_tag="server-rocm-b5432",
+                version_image="ghcr.io/ggml-org/llama.cpp:server-rocm-b5432",
+                version_pulled=True,
+            ),
+        )[1],
+    )
+    monkeypatch.setattr(
+        containers, "stop_other_running_targets", lambda *a, **kw: siblings_stopped.append("called")
+    )
+    monkeypatch.setattr(containers, "_wait_healthy_or_die", lambda *a, **kw: health_checked.append("called"))
+    monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
+
+    parser = build_parser()
+
+    # 1. Not created: pulls image only, does NOT create/start or stop siblings
+    monkeypatch.setattr(containers, "container_info", lambda name: None)
+    cli.cmd_update(parser.parse_args(["update", "llama-rocm"]))
+    out1 = capsys.readouterr().out
+    assert len(pulled) == 1
+    assert executed == []
+    assert siblings_stopped == []
+    assert health_checked == []
+    assert "does not exist; not created" in out1
+
+    # 2. Stopped container: recreates via `podman create` (stays stopped), no sibling stop / health gate
+    saved_cmd = [
+        "/usr/bin/podman",
+        "run",
+        "-d",
+        "--name",
+        "llama-rocm",
+        "ghcr.io/ggml-org/llama.cpp:server-rocm",
+        "--models-preset",
+        "/root/.cache/huggingface/presets.ini",
+    ]
+    monkeypatch.setattr(
+        containers,
+        "container_info",
+        lambda name: {
+            "State": {"Running": False},
+            "Image": "sha256:old1",
+            "ImageName": "ghcr.io/ggml-org/llama.cpp:server-rocm",
+            "Config": {"CreateCommand": saved_cmd},
+            "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
+        },
+    )
+    cli.cmd_update(
+        parser.parse_args(["update", "llama-rocm", "--image", "ghcr.io/ggml-org/llama.cpp:server-rocm-b5432"])
+    )
+    out2 = capsys.readouterr().out
+    assert siblings_stopped == []
+    assert health_checked == []
+    assert ["podman", "rm", "-f", "llama-rocm"] in executed
+    assert [
+        "/usr/bin/podman",
+        "create",
+        "--name",
+        "llama-rocm",
+        "ghcr.io/ggml-org/llama.cpp:server-rocm-b5432",
+        "--models-preset",
+        "/root/.cache/huggingface/presets.ini",
+    ] in executed
+    assert "in stopped state" in out2
+
+
+def test_update_running_refuses_busy_skips_unchanged_and_honors_no_start(monkeypatch, capsys):
+    from llama_handler.engines import BusyReport
+    from llama_handler.images import ImagePullResult
+
+    executed: list[list[str]] = []
+    pulled: list[str] = []
+    saved_cmd = [
+        "/usr/bin/podman",
+        "run",
+        "-d",
+        "--name",
+        "llama-rocm",
+        "ghcr.io/ggml-org/llama.cpp:server-rocm",
+    ]
+
+    monkeypatch.setattr(containers, "get_runtime", lambda: "podman")
+    monkeypatch.setattr(containers, "_maybe_load_config", lambda args, required=False: None)
+    monkeypatch.setattr(
+        containers,
+        "container_info",
+        lambda name: {
+            "State": {"Running": True},
+            "Image": "sha256:same123",
+            "ImageName": "ghcr.io/ggml-org/llama.cpp:server-rocm",
+            "Config": {"CreateCommand": saved_cmd},
+            "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": "8080"}]}},
+        },
+    )
+    monkeypatch.setattr(
+        containers,
+        "pull_image_with_version_tag",
+        lambda rt, image: (
+            pulled.append(image),
+            ImagePullResult(image=image, before_id="sha256:same123", after_id="sha256:same123"),
+        )[1],
+    )
+    monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
+
+    parser = build_parser()
+
+    # 1. Busy running container is refused before pulling or removing
+    monkeypatch.setattr(
+        containers, "check_engine_busy", lambda *a, **kw: BusyReport(True, 2, 0, ["m1: 2 active"])
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.cmd_update(parser.parse_args(["update", "llama-rocm"]))
+    assert exc.value.code == 1
+    assert "refusing to update busy container" in capsys.readouterr().err
+    assert pulled == []
+    assert executed == []
+
+    # 2. Idle running container with unchanged digest skips recreation cleanly
+    monkeypatch.setattr(containers, "check_engine_busy", lambda *a, **kw: BusyReport(False, 0, 0))
+    cli.cmd_update(parser.parse_args(["update", "llama-rocm"]))
+    assert "already up to date" in capsys.readouterr().out
+    assert executed == []
+
+    # 3. Running container with --no-start stops, removes, and recreates stopped
+    cli.cmd_update(parser.parse_args(["update", "llama-rocm", "--no-start"]))
+    assert ["podman", "stop", "llama-rocm"] in executed
+    assert ["podman", "rm", "-f", "llama-rocm"] in executed
+    assert [
+        "/usr/bin/podman",
+        "create",
+        "--name",
+        "llama-rocm",
+        "ghcr.io/ggml-org/llama.cpp:server-rocm",
+    ] in executed
 
 
 def test_parse_env_port_valid_and_invalid(monkeypatch, capsys):
