@@ -323,8 +323,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_metrics.add_argument("--json", action="store_true", help="Print collection summary as JSON")
     p_metrics.set_defaults(func=cmd_metrics)
 
-    p_upd = sub.add_parser("update", parents=[common], help="Pull latest image and recreate target container")
+    p_upd = sub.add_parser(
+        "update",
+        parents=[common],
+        help="Pull latest image (+ version tag) and update container preserving its prior state",
+    )
     p_upd.add_argument("target", choices=ALL_TARGET_CHOICES, help="Target engine")
+    p_upd.add_argument(
+        "--image",
+        default=None,
+        help="Override target container image/tag to pull and use",
+    )
+    upd_start_grp = p_upd.add_mutually_exclusive_group()
+    upd_start_grp.add_argument(
+        "--start",
+        dest="start_after",
+        action="store_true",
+        help="Start (or create and start) container after updating, even if previously stopped/not created",
+    )
+    upd_start_grp.add_argument(
+        "--no-start",
+        dest="no_start",
+        action="store_true",
+        help="Leave container stopped after updating, even if previously running",
+    )
     p_upd.add_argument(
         "--reset-args",
         action="store_true",

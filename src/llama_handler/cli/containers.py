@@ -23,7 +23,9 @@ from llama_handler.container import (
     container_info,
     get_runtime,
     host_ports_from_info,
+    image_name_from_info,
     print_container_logs,
+    rewrite_create_command,
     stop_other_running_targets,
     wait_for_port_free,
 )
@@ -34,9 +36,17 @@ from llama_handler.engines import (
     wait_for_server,
 )
 from llama_handler.hardware import DEFAULT_MIN_VRAM_FREE_MIB, detect_hardware
+from llama_handler.images import pull_image_with_version_tag, short_image_id
 
 
-def _do_create(args: argparse.Namespace, target: str, *, check_missing: bool = True) -> None:
+def _do_create(
+    args: argparse.Namespace,
+    target: str,
+    *,
+    check_missing: bool = True,
+    start: bool = True,
+    image_override: str | None = None,
+) -> None:
     _ensure_first_run_memory_setup(args)
     tcfg = TARGETS[target]
     name = tcfg["container"]
@@ -58,8 +68,9 @@ def _do_create(args: argparse.Namespace, target: str, *, check_missing: bool = T
         print(f"Removing existing container '{name}'...")
         run_cmd([get_runtime(), "rm", "-f", name])
 
-    # Stop any other running engine container if idle; refuse with warning if busy.
-    stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
+    if start:
+        # Stop any other running engine container if idle; refuse with warning if busy.
+        stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
 
     if tcfg["engine"] == "radiance":
         hw = cfg.hardware if cfg else detect_hardware(getattr(args, "hardware_profile", None))
@@ -76,8 +87,10 @@ def _do_create(args: argparse.Namespace, target: str, *, check_missing: bool = T
             extra_args=getattr(args, "extra", []),
             allow_keyless_lan=getattr(args, "allow_keyless_lan", False),
             memory_limit_mib=mem_limit_mib,
+            start=start,
+            image_override=image_override,
         )
-        image_label = get_radiance_image(cfg)
+        image_label = image_override or get_radiance_image(cfg)
     else:
         hw = cfg.hardware if cfg else detect_hardware(getattr(args, "hardware_profile", None))
         hf_cache = cfg.hf_cache if cfg else Path(args.hf_cache)
@@ -113,8 +126,16 @@ def _do_create(args: argparse.Namespace, target: str, *, check_missing: bool = T
             memory_limit_mib=mem_limit_mib,
             webui_config_path=webui_cfg_path,
             no_webui=no_webui,
+            start=start,
+            image_override=image_override,
         )
-        image_label = tcfg["image"]
+        image_label = image_override or tcfg["image"]
+
+    if not start:
+        print(f"Creating '{name}' ({image_label}) in stopped state...")
+        run_cmd(cmd)
+        print(f"Updated '{name}' ({target}) in stopped state (run `llama-handler start {target}` to start).")
+        return
 
     print(f"Creating and starting '{name}' ({image_label})...")
     wait_for_port_free("0.0.0.0" if getattr(args, "lan", False) else args.host, args.port)  # noqa: S104
@@ -321,15 +342,45 @@ def _ignored_update_replay_flags(args: argparse.Namespace) -> list[str]:
     return ignored
 
 
+def _same_image_ref(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return False
+    na = a[len("docker.io/") :] if a.startswith("docker.io/") else a
+    nb = b[len("docker.io/") :] if b.startswith("docker.io/") else b
+    return na == nb
+
+
 def cmd_update(args: argparse.Namespace) -> None:
     target = resolve_target(args.target)
     tcfg = TARGETS[target]
     name = tcfg["container"]
     cfg = _maybe_load_config(args, required=(tcfg["engine"] == "radiance"))
-    image = get_radiance_image(cfg) if tcfg["engine"] == "radiance" else tcfg["image"]
+    image_override = getattr(args, "image", None)
+    image = image_override or (get_radiance_image(cfg) if tcfg["engine"] == "radiance" else tcfg["image"])
 
     rt = get_runtime()
     info = container_info(name)
+    existed = info is not None
+    was_running = bool(info and info.get("State", {}).get("Running"))
+    prev_image_name = image_name_from_info(info, image) if info else None
+    prev_container_img_id = str(info["Image"]) if (info and info.get("Image")) else None
+
+    if getattr(args, "start_after", False):
+        should_start = True
+    elif getattr(args, "no_start", False):
+        should_start = False
+    else:
+        should_start = was_running
+
+    # Idle-check the target container itself before pulling/removing when it is currently running.
+    if was_running and not getattr(args, "force", False):
+        eff_port = (host_ports_from_info(info) if info else []) or [args.port]
+        busy = check_engine_busy(args.host, eff_port[0], tcfg["engine"])
+        if busy.busy:
+            detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
+            print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
+            die(f"refusing to update busy container '{name}' (pass --force to update anyway)")
+
     saved_cmd: list[str] | None = None
     if info:
         create_cmd = info.get("Config", {}).get("CreateCommand")
@@ -345,30 +396,86 @@ def cmd_update(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
 
-    if not saved_cmd or args.reset_args:
-        _prepare_target_config(target, args, force_render=True)
+    if existed and (not saved_cmd or args.reset_args):
+        _prepare_target_config(target, args, force_render=True, warn_missing=True)
 
-    print(f"Pulling latest image '{image}'...")
-    run_cmd([rt, "pull", image])
+    pull_res = pull_image_with_version_tag(rt, image)
+    ver_note = f" (version tag: {pull_res.version_tag})" if pull_res.version_tag else ""
+    if pull_res.after_id:
+        if pull_res.before_id and pull_res.before_id != pull_res.after_id:
+            print(
+                f"Image updated: {short_image_id(pull_res.before_id)} -> "
+                f"{short_image_id(pull_res.after_id)}{ver_note}"
+            )
+        else:
+            print(f"Image digest: {short_image_id(pull_res.after_id)}{ver_note}")
+    elif ver_note:
+        print(f"Resolved image version{ver_note}")
 
-    stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
-
-    if info:
-        print(f"Removing old container '{name}'...")
-        run_cmd([rt, "rm", "-f", name])
-
-    if saved_cmd and not args.reset_args:
-        print(f"Recreating '{name}' with previous arguments...")
-        prev_port = (host_ports_from_info(info) if info else []) or [args.port]
-        wait_for_port_free(args.host, prev_port[0])
-        run_cmd(saved_cmd)
-        new_info = container_info(name)
-        eff_port = (host_ports_from_info(new_info) if new_info else []) or [args.port]
-        probe_port = eff_port[0]
-    else:
+    # Prior state: container did not exist.
+    if not existed:
+        if not should_start:
+            print(
+                f"Pulled image for '{target}' ({image}{ver_note}). "
+                f"Container '{name}' does not exist; not created (pass --start to create and start)."
+            )
+            return
         args.replace = False
-        _do_create(args, target)
+        _do_create(args, target, check_missing=True, start=True, image_override=image)
         return
 
-    _wait_healthy_or_die(name, args.host, probe_port, timeout=_health_timeout_for(target, args))
-    print(f"Updated and started '{name}' ({target})")
+    # Skip unnecessary recreation when container already uses the exact pulled digest & desired state.
+    if (
+        prev_container_img_id
+        and pull_res.after_id
+        and prev_container_img_id == pull_res.after_id
+        and _same_image_ref(prev_image_name, image)
+        and not args.reset_args
+        and not getattr(args, "force", False)
+        and should_start == was_running
+    ):
+        state_lbl = "running" if was_running else "stopped"
+        print(
+            f"Container '{name}' ({target}) is already up to date "
+            f"({short_image_id(pull_res.after_id)}{ver_note}); kept {state_lbl}."
+        )
+        return
+
+    if should_start:
+        stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
+
+    if was_running:
+        print(f"Stopping running container '{name}'...")
+        run_cmd([rt, "stop", name])
+
+    print(f"Removing old container '{name}'...")
+    run_cmd([rt, "rm", "-f", name])
+
+    if saved_cmd and not args.reset_args:
+        replayed_cmd = rewrite_create_command(
+            saved_cmd,
+            start=should_start,
+            old_image=prev_image_name,
+            new_image=image,
+        )
+        if should_start:
+            print(f"Recreating and starting '{name}' with previous arguments...")
+            prev_port = (host_ports_from_info(info) if info else []) or [args.port]
+            wait_for_port_free(args.host, prev_port[0])
+            run_cmd(replayed_cmd)
+            new_info = container_info(name)
+            eff_port = (host_ports_from_info(new_info) if new_info else []) or [args.port]
+            _wait_healthy_or_die(name, args.host, eff_port[0], timeout=_health_timeout_for(target, args))
+            print(f"Updated and started '{name}' ({target})")
+        else:
+            print(f"Recreating '{name}' in stopped state with previous arguments...")
+            run_cmd(replayed_cmd)
+            reason = " (--no-start)" if getattr(args, "no_start", False) else " (preserved prior state)"
+            print(
+                f"Updated '{name}' ({target}) in stopped state{reason}; "
+                f"run `llama-handler start {target}` to start."
+            )
+        return
+
+    args.replace = False
+    _do_create(args, target, check_missing=should_start, start=should_start, image_override=image)

@@ -83,7 +83,7 @@ Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default 
 | `restart <target> [--force] [--health-timeout S]` | Re-renders config, idle-checked restart, health-gates published port. |
 | `remove` (`rm`) `<target>` | `<runtime> rm -f <container>`. |
 | `logs <target> [--tail N] [-f]` | Shows last `N` lines (default `50`) or streams with `-f/--follow`. |
-| `update <target> [--reset-args]` | Pulls latest image, stops idle siblings, removes & recreates container. Replays saved podman `CreateCommand` (incl. absolute paths) unless `--reset-args` and warns on ignored rebuild-only flags; on Docker rebuilds from flags/config. |
+| `update <target> [--image REF] [--start\|--no-start] [--reset-args]` | Pulls the configured (or `--image`) image and—for floating tags like `:latest` / `:server-rocm` / `:server-vulkan`—also resolves and pulls the most recent matching version tag (deduplicated by digest). **Preserves prior container state**: running targets are idle-checked (refused if busy unless `--force`), recreated, started, and health-gated; stopped containers are recreated stopped (`<runtime> create`) without disrupting running siblings; non-existent targets only pull the image. Override with `--start` or `--no-start`. Replays saved podman `CreateCommand` (updating the image tag and toggling `run -d` ↔ `create`) unless `--reset-args`; warns on ignored rebuild-only flags. |
 | `status` | Lists all 3 containers, runtime, published ports, live engine reachability, isolated Web UI URL, active/sleeping/parked models, busy/idle count, and any active background HF downloads. |
 | `open` (`ui`) `[--print]` | Opens (or prints) the active engine's Web UI using distinct loopback origins (`http://127.0.0.1:<port>/` for llama.cpp vs `http://localhost:<port>/` for Radiance) so browser caches / Service Workers never collide across engine switches. |
 | `hardware` (`hw`) `[--json]` | Prints detected AMD GPU profile, GFX target, VRAM/RAM, parallelism, and tuning notes. |
@@ -129,7 +129,8 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `config.py` | Master YAML loading, memory reserve prompt/persistence, HF cache scanner, Jinja2 renderers, mtime guard |
 | `http_client.py` | Stdlib `http.client.HTTPConnection` JSON client (avoids server-side `TIME_WAIT`, handles transient resets/HTTP/JSON errors) |
 | `engines.py` | Unified llama.cpp & Radiance API adapters, live engine detection, busy/idle checks, status polling |
-| `container.py` | Runtime autodetection (`podman`/`docker`), TCP port/`TIME_WAIT` probe & wait, command builders, idle-gated switching |
+| `container.py` | Runtime autodetection (`podman`/`docker`), TCP port/`TIME_WAIT` probe & wait, command builders (`run -d` / `create`), Podman `CreateCommand` rewriter, idle-gated switching |
+| `images.py` | OCI image reference parsing, local digest inspection, and OCI Distribution v2 latest version-tag resolution & pulling |
 | `hf.py` | `hf` / `huggingface-cli` auth check, detached & managed background downloads (`models add`, deduplication, active-job tracking, and deferred atomic config updates on completion) |
 | `metrics/` | Package: `records.py`, `identity.py`, `containers.py`, `redact.py`, `llama_logs.py`, `radiance_logs.py`, `parquet.py`, and `__init__.py` (`collect_metrics`) |
 | `cli/` | Package: `main.py` (argparse + entrypoint), `helpers.py`, `containers.py`, `models.py`, `config_cmd.py`, `metrics_cmd.py`, `hardware_cmd.py` |
