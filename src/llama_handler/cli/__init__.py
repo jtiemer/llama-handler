@@ -23,10 +23,12 @@ from llama_handler.cli.models import (
     cmd_reload,
     cmd_unload,
 )
+from llama_handler.completion import cmd_completion
 
 __all__ = [
     "build_parser",
     "cmd_capabilities",
+    "cmd_completion",
     "cmd_config",
     "cmd_create",
     "cmd_hardware",

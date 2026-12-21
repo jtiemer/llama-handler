@@ -7,6 +7,7 @@ build/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+src/llama_handler/_build_info.py
 
 # AUR build outputs
 packaging/aur/src/

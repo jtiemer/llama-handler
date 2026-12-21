@@ -27,7 +27,7 @@ Repository = "https://github.com/jtiemer/llama-handler"
 Issues = "https://github.com/jtiemer/llama-handler/issues"
 
 [project.scripts]
-llama-handler = "llama_handler.cli:main"
+llama-handler = "llama_handler._entry:main"
 
 [dependency-groups]
 dev = [
@@ -51,5 +51,9 @@ ignore = ["S603", "S607"]
 "tests/**" = ["S101", "S105", "S108"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/llama_handler"]
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

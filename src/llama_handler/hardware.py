@@ -368,3 +368,77 @@ def profile_as_dict(hw: HardwareProfile) -> dict[str, Any]:
         "radiance_gpu_headroom_mib": hw.radiance_gpu_headroom_mib,
         "radiance_placement": hw.radiance_placement,
     }
+
+
+@dataclass(frozen=True)
+class DetectedDevice:
+    """One local compute device probed from Linux sysfs (fast, no GPU init)."""
+
+    selector: str  # "0", "1", "apu", "cpu"
+    kind: str  # "gpu" | "apu" | "cpu"
+    label: str
+    gfx_target: str | None = None
+    pci_id: str | None = None
+    vram_mib: int | None = None
+
+
+def probe_local_devices(
+    *,
+    kfd_root: Path = Path("/sys/class/kfd/kfd/topology/nodes"),
+    drm_root: Path = Path("/sys/class/drm"),
+) -> list[DetectedDevice]:
+    """Fast sysfs-only probe returning compute devices actually present on this host."""
+    devices: list[DetectedDevice] = []
+    gfx_targets = _read_kfd_gfx_targets(kfd_root)
+    pci_ids, _ = _read_drm_pci_and_vram(drm_root)
+
+    # Enumerate DRM render nodes (`renderD128`, `renderD129`, ...) or card nodes.
+    render_nodes: list[Path] = []
+    if drm_root.is_dir():
+        render_nodes = sorted(drm_root.glob("renderD[0-9]*"))
+
+    gpu_count = max(len(render_nodes), len(gfx_targets))
+    for idx in range(gpu_count):
+        gfx = gfx_targets[idx] if idx < len(gfx_targets) else None
+        pci = pci_ids[idx] if idx < len(pci_ids) else None
+        desc_parts = [p for p in (gfx, pci) if p]
+        label = f"GPU {idx}" + (f" ({', '.join(desc_parts)})" if desc_parts else "")
+        devices.append(
+            DetectedDevice(
+                selector=str(idx),
+                kind="gpu",
+                label=label,
+                gfx_target=gfx,
+                pci_id=pci,
+            )
+        )
+
+    is_apu = any(g.startswith("gfx115") for g in gfx_targets) or "1002:1586" in pci_ids
+    if is_apu:
+        devices.append(
+            DetectedDevice(
+                selector="apu",
+                kind="apu",
+                label="AMD Ryzen AI Max / Strix Halo unified-memory APU",
+                gfx_target=next((g for g in gfx_targets if g.startswith("gfx115")), "gfx1151"),
+            )
+        )
+
+    devices.append(DetectedDevice(selector="cpu", kind="cpu", label="Host CPU only"))
+    return devices
+
+
+def available_hardware_profiles(
+    *,
+    kfd_root: Path = Path("/sys/class/kfd/kfd/topology/nodes"),
+    drm_root: Path = Path("/sys/class/drm"),
+    meminfo: Path = Path("/proc/meminfo"),
+) -> list[str]:
+    """Return `--hardware-profile` values valid for hardware actually present on this host."""
+    detected = detect_hardware("auto", kfd_root=kfd_root, drm_root=drm_root, meminfo=meminfo)
+    out = ["auto"]
+    if detected.name not in out:
+        out.append(detected.name)
+    if "generic" not in out:
+        out.append("generic")
+    return out

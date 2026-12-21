@@ -384,12 +384,14 @@ def build_llama_create_cmd(
     runtime: str | None = None,
     start: bool = True,
     image_override: str | None = None,
+    gpu_index: str | None = None,
 ) -> list[str]:
     """Build `<runtime> run -d ...` (or `create ...` when `start=False`) argv for llama.cpp."""
     rt = runtime or get_runtime()
     cfg = TARGETS[target]
     image = image_override or cfg["image"]
     cache_path = str(hf_cache.expanduser().resolve())
+    cpu_only = bool(gpu_index and gpu_index.strip().lower() == "cpu")
     cmd: list[str] = [rt, "run", "-d"] if start else [rt, "create"]
     cmd.extend(
         [
@@ -401,16 +403,26 @@ def build_llama_create_cmd(
             f"llama-handler.port={port}",
         ]
     )
-    for dev in cfg["devices"]:
-        cmd.extend(["--device", dev])
-    if cfg.get("needs_gpu_groups"):
-        cmd.extend(_gpu_group_opts(rt))
+    if not cpu_only:
+        for dev in cfg["devices"]:
+            cmd.extend(["--device", dev])
+        if cfg.get("needs_gpu_groups"):
+            cmd.extend(_gpu_group_opts(rt))
     cmd.extend(cfg["run_opts"])
 
     # Hardware-specific env vars (e.g., Strix Halo unified-memory ROCm tuning).
-    if hardware is not None and target == "llama-rocm":
+    if not cpu_only and hardware is not None and target == "llama-rocm":
         for k, v in hardware.llama_extra_env.items():
             cmd.extend(["-e", f"{k}={v}"])
+
+    # Unified GPU/device selection across llama-rocm and llama-vulkan.
+    if gpu_index is not None:
+        gpu_tok = gpu_index.strip()
+        if gpu_tok and gpu_tok.lower() not in {"auto", "apu", "cpu"}:
+            if target == "llama-rocm":
+                cmd.extend(["-e", f"ROCR_VISIBLE_DEVICES={gpu_tok}"])
+            elif target == "llama-vulkan":
+                cmd.extend(["-e", f"GGML_VK_VISIBLE_DEVICES={gpu_tok}"])
 
     if restart:
         cmd.extend(["--restart", restart])
@@ -457,6 +469,8 @@ def build_llama_create_cmd(
         cmd.extend(["--models-max", str(models_max)])
     if memory_margin is not None and memory_margin > 0:
         cmd.extend(["--models-memory-margin", str(memory_margin)])
+    if cpu_only:
+        cmd.extend(["--n-gpu-layers", "0"])
     for extra in extra_args:
         cmd.extend(shlex.split(extra))
     return cmd
@@ -556,8 +570,12 @@ def build_radiance_create_cmd(
             effective_gpu = str(rad_sec["gpu"])
     if effective_gpu is None:
         effective_gpu = os.environ.get("RADIANCE_GPU")
-    if effective_gpu is not None and str(effective_gpu) != "":
-        cmd.extend(["-e", f"ROCR_VISIBLE_DEVICES={effective_gpu}"])
+    if effective_gpu is not None:
+        gpu_tok = str(effective_gpu).strip()
+        if gpu_tok.lower() == "cpu":
+            die("Radiance requires an AMD ROCm GPU; `--gpu cpu` is only supported on llama-rocm/llama-vulkan")
+        if gpu_tok and gpu_tok.lower() not in {"auto", "apu"}:
+            cmd.extend(["-e", f"ROCR_VISIBLE_DEVICES={gpu_tok}"])
 
     # Mount HF hub cache read-only at /models (relative symlinks inside hub/ stay valid).
     # Mount generated radiance.yaml read-only at /etc/radiance/radiance.yaml.

@@ -20,8 +20,11 @@ Arch Linux AUR: [`packaging/aur/PKGBUILD`](../packaging/aur/PKGBUILD) (`llama-ha
 
 Global flags work **before or after** any subcommand:
 `--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`,
-`--hardware-profile {auto,r9700,strix-halo,generic}`, `--runtime {auto,podman,docker}`
-(`llama-handler --version` prints the installed version).
+`--hardware-profile {auto,r9700,strix-halo,generic}`, `--runtime {auto,podman,docker}`.
+`llama-handler --version` prints version and git commit provenance (e.g.
+`llama-handler 0.2.1 (964d15d 2026-12-14)` on release tags, or
+`llama-handler 0.2.1 (347fdd9 +3 commits --dirty 2026-12-21)` on post-release / dirty checkouts,
+baked at build time for wheel/AUR installs). Terminal colors honor `NO_COLOR` / `FORCE_COLOR`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -72,21 +75,22 @@ On the first interactive TTY invocation of `use`, `create`, `start`, `config ren
 
 ### Container Lifecycle
 
-Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu INDEX` (Radiance), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--no-webui` (llama; also configurable via `llama.no_webui: true`), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`, `--download-missing`, `--no-download`.
+Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu/--device <INDEX|apu|cpu|auto>` (unified across all engines: `ROCR_VISIBLE_DEVICES`, `GGML_VK_VISIBLE_DEVICES`, CPU-only `--n-gpu-layers 0`, or Strix Halo APU), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--no-webui` (llama; also configurable via `llama.no_webui: true`), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`, `--download-missing`, `--no-download`, `--dry-run`.
 
 | Command | Behavior |
 |---|---|
-| `use` (`switch`) `<target>` `[--replace]` | Renders config, stops idle sibling (refuses if busy unless `--force`), waits for port/`TIME_WAIT`, creates or starts target, health-gates `/health`. On already-running Radiance with `--parallel N`, applies live without restart. |
-| `create <target> [--replace]` | Creates & starts target container; fails if exists unless `--replace`. |
-| `start <target> [--no-create]` | Starts existing container (auto-creates unless `--no-create`), idle-checked sibling stop, port wait, health-gate. |
+| `use` (`switch`) `<target> [model]` `[--replace]` | Renders config, stops idle sibling (refuses if busy unless `--force`), waits for port/`TIME_WAIT`, creates or starts target, health-gates `/health`, and optionally loads `[model]`. Supports `--dry-run`. On already-running Radiance with `--parallel N`, applies live without restart. |
+| `create <target> [model] [--replace]` | Creates & starts target container (optionally loading `[model]`); fails if exists unless `--replace`. Supports `--dry-run`. |
+| `start <target> [model] [--no-create]` | Starts existing container (auto-creates unless `--no-create`), idle-checked sibling stop, port wait, health-gate, optional `[model]` load. Supports `--dry-run`. |
 | `stop <target> [--force]` | Stops container; checks live requests first unless `--force`. |
-| `restart <target> [--force] [--health-timeout S]` | Re-renders config, idle-checked restart, health-gates published port. |
+| `restart <target> [model] [--force] [--dry-run] [--health-timeout S]` | Re-renders config, idle-checked restart, health-gates published port, optionally loads `[model]`. |
 | `remove` (`rm`) `<target>` | `<runtime> rm -f <container>`. |
 | `logs <target> [--tail N] [-f]` | Shows last `N` lines (default `50`) or streams with `-f/--follow`. |
-| `update <target> [--image REF] [--start\|--no-start] [--reset-args]` | Pulls the configured (or `--image`) image and—for floating tags like `:latest` / `:server-rocm` / `:server-vulkan`—also resolves and pulls the most recent matching version tag (deduplicated by digest). **Preserves prior container state**: running targets are idle-checked (refused if busy unless `--force`), recreated, started, and health-gated; stopped containers are recreated stopped (`<runtime> create`) without disrupting running siblings; non-existent targets only pull the image. Override with `--start` or `--no-start`. Replays saved podman `CreateCommand` (updating the image tag and toggling `run -d` ↔ `create`) unless `--reset-args`; warns on ignored rebuild-only flags. |
-| `status` | Lists all 3 containers, runtime, published ports, live engine reachability, isolated Web UI URL, active/sleeping/parked models, busy/idle count, and any active background HF downloads. |
+| `update <target> [--image REF] [--start\|--no-start] [--reset-args] [--dry-run]` | Pulls the configured (or `--image`) image and—for floating tags like `:latest` / `:server-rocm` / `:server-vulkan`—also resolves and pulls the most recent matching version tag (deduplicated by digest). **Preserves prior container state**: running targets are idle-checked (refused if busy unless `--force`), recreated, started, and health-gated; stopped containers are recreated stopped (`<runtime> create`) without disrupting running siblings; non-existent targets only pull the image. Override with `--start` or `--no-start`. Replays saved podman `CreateCommand` (updating the image tag and toggling `run -d` ↔ `create`) unless `--reset-args`; warns on ignored rebuild-only flags. |
+| `status [--json]` | Lists all 3 containers, runtime, published ports, live engine reachability, isolated Web UI URL, active/sleeping/parked models, busy/idle count, and any active background HF downloads. |
 | `open` (`ui`) `[--print]` | Opens (or prints) the active engine's Web UI using distinct loopback origins (`http://127.0.0.1:<port>/` for llama.cpp vs `http://localhost:<port>/` for Radiance) so browser caches / Service Workers never collide across engine switches. |
 | `hardware` (`hw`) `[--json]` | Prints detected AMD GPU profile, GFX target, VRAM/RAM, parallelism, and tuning notes. |
+| `completion bash\|zsh\|fish\|install [--shell auto\|bash\|zsh\|fish]` | Prints dynamic tab-completion script (with collision-safe guarded `lha` alias that yields if `/usr/bin/lha` exists) or installs user-local completions. Engine-filtered model completion and live sysfs-probed hardware completion run via fast `llama-handler _complete` (<50 ms). |
 
 **Port readiness & health gate:** Before creating/starting/replaying, `llama-handler` probes the target port: active listeners fail fast after a 5s teardown grace; lingering kernel TCP `TIME_WAIT` sockets are waited out cleanly. Post-start `/health` polling (`30s` llama, `45s` radiance, or `--health-timeout`) aborts immediately with container logs if the container exits.
 
@@ -117,7 +121,7 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `config render [--engine all\|llama\|radiance] [--parallel N] [--lan] [--force] [--download-missing]` | Renders `presets.ini`, `llama-webui.json` (if configured), and/or `radiance.yaml` on demand; warns and omits uncached models without auto-downloading unless `--download-missing` is passed. |
 | `config import-webui <file.json>` | Imports an exported llama.cpp Web UI settings JSON into `llama.webui` in `models-config.yaml` and renders `llama-webui.json`. |
 | `config scan [--json]` | Alias for `models --scan`. |
-| `config show` | Prints resolved config paths, hardware profile, parallelism, VRAM/RAM reserves, effective container RAM cap, and configured models. |
+| `config show [--json]` | Prints resolved config paths, hardware profile, parallelism, VRAM/RAM reserves, effective container RAM cap, and configured models. |
 | `metrics [target] [--out DIR] [--full] [--json]` | Incremental (or `--full`) request + error Parquet metrics across all existing containers (or one target) with content-addressed config snapshots. Requires `pyarrow`. See [metrics.md](metrics.md). |
 
 ## Package Architecture (`src/llama_handler/`)
@@ -133,7 +137,10 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `images.py` | OCI image reference parsing, local digest inspection, and OCI Distribution v2 latest version-tag resolution & pulling |
 | `hf.py` | `hf` / `huggingface-cli` auth check, detached & managed background downloads (`models add`, deduplication, active-job tracking, and deferred atomic config updates on completion) |
 | `metrics/` | Package: `records.py`, `identity.py`, `containers.py`, `redact.py`, `llama_logs.py`, `radiance_logs.py`, `parquet.py`, and `__init__.py` (`collect_metrics`) |
-| `cli/` | Package: `main.py` (argparse + entrypoint), `helpers.py`, `containers.py`, `models.py`, `config_cmd.py`, `metrics_cmd.py`, `hardware_cmd.py` |
+| `_entry.py` | Lightweight CLI entrypoint with fast `_complete` dispatch bypassing heavy imports |
+| `completion.py` | Dynamic Bash/Zsh/Fish tab-completion engine, engine-filtered model lookup, live sysfs hardware completion, `completion install`, and collision-safe `lha` alias |
+| `version.py` | Git/build-time commit provenance formatter for `--version` (release hash + date, `+N commits`, `--dirty`) |
+| `cli/` | Package: `main.py` (grouped help, `SmartArgumentParser`, argparse tree), `style.py` (TTY/`NO_COLOR` ANSI styling), `helpers.py`, `containers.py`, `models.py`, `config_cmd.py`, `metrics_cmd.py`, `hardware_cmd.py` |
 | `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |
 | `templates/` | `presets.ini.j2`, `radiance.yaml.j2` |
 

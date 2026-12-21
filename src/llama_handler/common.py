@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import os
 import subprocess
 import sys
@@ -152,7 +153,9 @@ def resolve_target(name: str) -> str:
     target = TARGET_ALIASES.get(name)
     if target is None:
         valid = ", ".join(sorted(TARGETS.keys()))
-        die(f"unknown target '{name}' (expected one of: {valid}; aliases: rocm, vulkan)")
+        matches = difflib.get_close_matches(name, ALL_TARGET_CHOICES, n=2, cutoff=0.5)
+        hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+        die(f"unknown target '{name}' (expected one of: {valid}; aliases: rocm, vulkan).{hint}")
     return target
 
 

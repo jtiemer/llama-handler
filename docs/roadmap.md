@@ -18,7 +18,6 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 
 | Priority | Item | Area | Rationale |
 | --- | --- | --- | --- |
-| **P1** | **#71** CLI overhaul (`--help`, completion, manpage, `lha`) | CLI & UX | Sets the canonical `<action> <engine> [model]` grammar & hardware flags before adding more engines |
 | **P1** | **#66** Paiton engine support (LLMs, media servers, jobs) | Engines | Immediate R9700 throughput unlock (Qwen4-35B-A3B) + vLLM `/metrics` & per-model container switching |
 | **P1** | Live benchmark sweeps (`p4` / `p6`) | Benchmarks | Evaluate `llama.cpp`, `Radiance`, and `Paiton` on `code` + arXiv `text` benchmarks |
 | **P2** | **#73** Cross-platform dependency checker & installer (`check`/`install requirements`) | CLI & Ops | Ensures per-command preflight checks & version-compatible installs across Linux/WSL2/macOS before adding media engines |
@@ -33,7 +32,6 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 | **P4** | `v1.0.0` stabilization | Release | Freeze CLI flags, Parquet schema, and `models-config.yaml` v1 schema |
 
 ### CLI & Developer Experience
-- [ ] **`[P1]` CLI overhaul (#71)**: clearer `<action> [engine] [model] [options]` help grammar & grouped commands, unified hardware/GPU flags, fast dynamic Bash/Zsh/Fish tab-completion (engine-filtered models & live-probed host hardware), `llama-handler(1)` manpage, collision-safe `lha` alias, typo suggestions, `--dry-run`, and `--json` output.
 - [ ] **`[P2]` Cross-platform dependency checker & installer (#73)**: standalone `$SYSTEM`-aware (`WSL2`, `debian`, `ubuntu`, `redhat`, `fedora`, `opensuse`, `arch`, `omarchy`, `cachyos`, `macos`) dependency script with version compatibility checks, native-repo primary + fallback (`uv tool`/`curl` lowest) install sources, `llama-handler check requirements` / `install requirements` commands, and per-command preflight checks offering guided section installation.
 
 ### Engines & Media Modalities
@@ -63,6 +61,7 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 ## Shipped Milestones
 
 ### Unreleased (post-`v0.2.1`)
+- [x] CLI overhaul (#71): grouped `--help` with `<action> [engine] [model] [options]` grammar & examples, unified `--gpu`/`--device` selection, fast dynamic Bash/Zsh/Fish tab-completion (engine-filtered models & live-probed sysfs hardware), collision-safe guarded `lha` alias, `llama-handler(1)` manpage + PKGBUILD wiring, typo suggestions, `--dry-run`, `--json` on `status`/`capabilities`/`config show`, TTY/`NO_COLOR` styling, and `--version` commit provenance (`+N commits`, `--dirty`, release/commit date).
 - [x] State-preserving `update` & latest version-tag pulling (#78): preserves running / stopped / not-created container state across `update` (without stopping sibling engines for non-running targets), idle-checks running targets before update, resolves & pulls the most recent version tag alongside floating `:latest` / channel tags via OCI Distribution v2 (deduplicated by digest), adds `--image` / `--start` / `--no-start`, and rewrites replayed Podman `CreateCommand` image refs and `run -d` ↔ `create`.
 - [x] HF-only model downloads & strict cache resolution (#76): strict local `<hf_cache>/hub` resolution across Radiance (`/models/...`) and llama.cpp (`/root/.cache/huggingface/hub/...`, multi-shard GGUF completeness checks), read-only cache mounts + `HF_HUB_OFFLINE=1`, interactive missing-model prompt (background `hf` download + cached model/engine alternatives + graceful exit), deferred atomic config updates on download completion, `status` download visibility, and `config render` warn-and-omit (`--download-missing`).
 - [x] arXiv working-paper `text` benchmark (#63): Quarto (`main.qmd` includes) / Pandoc + LuaLaTeX + `biblatex`/`biber` arXiv template (`Donald DUCK`, `McDuck University, Duckburg`), numbered & captioned tables (below, scaled/landscape), code listings, equations, styled Graphviz-to-PDF illustrations, `literature-researcher` (`bib/*.bib` with `annote` → `references.bib`) + compulsory `figure-reviewer` visual review loop, and `--vision`/`--offline` support.
