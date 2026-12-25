@@ -1,6 +1,6 @@
 pkgbase = llama-handler-git
 	pkgdesc = Manage llama.cpp (ROCm/Vulkan) and Radiance podman containers and live multi-model fleets
-	pkgver = 0.3.0.r0.g0000000
+	pkgver = 0.4.0.r0.g0000000
 	pkgrel = 1
 	url = https://github.com/jtiemer/llama-handler
 	arch = any

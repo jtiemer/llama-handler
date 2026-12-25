@@ -8,6 +8,38 @@ config schema evolve; `1.0.0` once declared stable).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Added
+- **Bundled Caddy TLS reverse proxy & `llama-paddock` isolation (Epic #58: #115–#118, #124, #133)**:
+  - Added `--network` / `LLAMA_HANDLER_NETWORK` / `network:` YAML support with strict loopback-only host port publishing (`127.0.0.1:8080`) so remote clients cannot bypass TLS or authentication.
+  - Added first-class `llama-handler reverse-proxy` CLI (`init`, `start`, `stop`, `restart`, `status`, `export-ca`, `validate`, `verify`) backed by `src/llama_handler/reverse_proxy/` and `importlib.resources` assets (`Caddyfile`, `caddy-llm.container`, `compose.yaml`, `proxy.env.example`) bundled directly in wheels and Arch packages.
+  - Configured pinned `docker.io/library/caddy:2.11.9-alpine` with unified active-engine `/v1/*` routing (`lb_policy first`: Radiance preferred → `llama-rocm` fallback), explicit `/radiance/*` and `/llamacpp/*` routes, fail-closed Bearer auth (`401`), blocked `/radiance/admin/*` & `/radiance/diagnostics*` (`403`), fail-fast OpenAI-format `503 resource_unavailable` on stopped containers, public-only CA export (refusing private keys), and strict CA-verified TLS verification.
+  - Integrated `reverse-proxy` into grouped CLI help, dynamic tab-completion (`REVERSE_PROXY_ACTION_FLAGS`), and `docs/man/llama-handler.1`.
+- **Dynamic rootless CPU `performance` scaling (#100, #102)**:
+  - Added `src/llama_handler/cpu_power.py` (`hardware.cpu_performance_mode: auto|on|off`) to automatically switch CPU governor/EPP to `performance` while managed containers run and restore the prior setting when all managed containers stop (supporting `powerprofilesctl`, `tuned-adm`, and `render`-writable sysfs via `systemd-tmpfiles`).
+- **Radiance host-pool RAM budget checks & Mistral 5 Nano support (#86)**:
+  - Added `host-pool-mib` budget validation against host RAM, cgroup `--memory` floor alignment with `radiance.memory.host-mib`, and `mistral-5-nano` configuration support.
+- **Contributor governance, Commitizen & CLI polish (Epic #105: #111–#114)**:
+  - Added `.editorconfig`, `CONTRIBUTING.md`, `.cz.toml` + `commit-msg` hook, CI version metadata parity check, dynamic `README.md` badge bar, `release.yml` `python-matrix` gate, Variant A ISO-8601 `%cI` `--version` provenance, `$PATH` alias collision detection (`find_path_alias_collision`), and exit-0 bare help for `config`, `completion`, and `reverse-proxy`.
+- **Documentation architecture & setup guide (#131, #135)**:
+  - Created `docs/setup.md`, `docs/reverse-proxy.md`, and `docs/architecture/` (`overview.md` + ADRs 001–003), grouped `README.md`, and deduplicated `docs/compatibility.md` and `docs/usage.md`.
+
+### Changed
+- **Minimum Python version raised to `>=3.12` (#141)**: Dropped EOL Python 3.10, updated CI/release matrices to Python `3.12` / `3.13` / `3.14`, modernized `timezone.utc` → `datetime.UTC`, and re-locked `uv.lock` with zero Python-version forks (clearing all 44 transitive `filelock 4.1.0` Dependabot alerts).
+- **Parent-directory read-only mounts for generated configs (#98)**: Mounted `~/.config/llama-handler/generated` as `:ro` instead of individual files so atomic `os.replace()` writes are immediately visible to live Radiance `/admin/reload` without container restarts.
+
+### Fixed
+- **YAML 1.2 `on`/`off` loader (#85)**: Preserved unquoted `on`/`off` strings for Radiance configs instead of YAML 1.1 boolean coercion.
+- **Non-root container config permissions (#88)**: Rendered generated config files atomically with mode `0o644`.
+- **Strix Halo Radiance placement override (#87)**: Normalized legacy `vram` / `expert_tiered` placement overrides cleanly to `all_vram`.
+- **Local `mmproj` GGUF resolution & audio arch filtering (#89, #90)**: Resolved cached `*mmproj*.gguf` paths in `presets.ini` and inspected GGUF `general.architecture` in `config scan` to exclude non-LLM audio architectures.
+
+### Security
+- **Supply-chain security & CI/CD hardening (Epic #104: #106–#110)**:
+  - Pinned all GitHub Actions across `ci.yml` and `release.yml` to immutable 40-char commit SHAs with least-privilege permissions, `workflow_dispatch`, PR-cancelling `concurrency`, and `uv sync --locked`.
+  - Added checksum-verified Trivy (`ci-tools.env`) vulnerability & misconfig scanning in CI, `SECURITY.md`, Dependabot Conventional Commit prefixes, and SLSA build provenance + CycloneDX SBOM attestations on tagged releases.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
