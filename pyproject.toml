@@ -31,6 +31,8 @@ llama-handler = "llama_handler._entry:main"
 
 [dependency-groups]
 dev = [
+    "commitizen>=4.0",
+    "pre-commit>=4.0",
     "pyarrow>=17.0",
     "pytest>=8.0",
     "ruff>=0.8",

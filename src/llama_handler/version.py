@@ -1,4 +1,4 @@
-"""Version and git commit provenance formatting for `--version`."""
+"""Version and Variant A git commit provenance formatting for `--version`."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _GIT_DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<commit>[0-9a
 
 @dataclass(frozen=True)
 class VersionInfo:
-    """Resolved version and git commit provenance."""
+    """Resolved version and Variant A git commit provenance."""
 
     version: str
     commit: str | None = None
@@ -23,15 +23,32 @@ class VersionInfo:
     dirty: bool = False
     date: str | None = None
     base_tag: str | None = None
+    base_tag_commit: str | None = None
+
+    @property
+    def is_release(self) -> bool:
+        """True iff HEAD is on a clean exact release tag."""
+        return self.base_tag is not None and self.commits_since_tag == 0 and not self.dirty
+
+    @property
+    def display_version(self) -> str:
+        """Variant A version string: `<version>` on clean exact tag, `<version>-<sha>[-dirty]` otherwise."""
+        if not self.commit or self.is_release:
+            return self.version
+        dirty_suffix = "-dirty" if self.dirty else ""
+        return f"{self.version}-{self.commit}{dirty_suffix}"
 
     def as_dict(self) -> dict[str, object]:
         return {
             "version": self.version,
+            "display_version": self.display_version,
+            "is_release": self.is_release,
             "commit": self.commit,
             "commits_since_tag": self.commits_since_tag,
             "dirty": self.dirty,
             "date": self.date,
             "base_tag": self.base_tag,
+            "base_tag_commit": self.base_tag_commit,
         }
 
 
@@ -62,8 +79,8 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
 
 
 def _resolve_from_git(repo_root: Path) -> VersionInfo | None:
-    """Query live git metadata (`git describe --tags --long --dirty --abbrev=7`)."""
-    date = _run_git(["show", "-s", "--format=%cs", "HEAD"], repo_root) or None
+    """Query live git metadata (`git describe --tags --long --dirty --abbrev=7` + ISO-8601 `%cI`)."""
+    date = _run_git(["show", "-s", "--format=%cI", "HEAD"], repo_root) or None
     described = _run_git(["describe", "--tags", "--long", "--dirty", "--abbrev=7"], repo_root)
     if described:
         m = _GIT_DESCRIBE_RE.match(described)
@@ -73,6 +90,7 @@ def _resolve_from_git(repo_root: Path) -> VersionInfo | None:
             commit = m.group("commit")
             dirty = bool(m.group("dirty"))
             base_ver = tag[1:] if tag.startswith("v") and len(tag) > 1 and tag[1].isdigit() else tag
+            base_tag_commit = _run_git(["rev-parse", "--short=7", f"{tag}^{{commit}}"], repo_root) or None
             return VersionInfo(
                 version=base_ver or __version__,
                 commit=commit,
@@ -80,6 +98,7 @@ def _resolve_from_git(repo_root: Path) -> VersionInfo | None:
                 dirty=dirty,
                 date=date,
                 base_tag=tag,
+                base_tag_commit=base_tag_commit,
             )
 
     commit = _run_git(["rev-parse", "--short=7", "HEAD"], repo_root)
@@ -94,6 +113,7 @@ def _resolve_from_git(repo_root: Path) -> VersionInfo | None:
         dirty=dirty,
         date=date,
         base_tag=None,
+        base_tag_commit=None,
     )
 
 
@@ -115,6 +135,7 @@ def _resolve_from_build_info() -> VersionInfo | None:
         dirty=bool(getattr(mod, "DIRTY", False)),
         date=str(getattr(mod, "DATE", "")) or None,
         base_tag=str(getattr(mod, "BASE_TAG", "")) or None,
+        base_tag_commit=str(getattr(mod, "BASE_TAG_COMMIT", "")) or None,
     )
 
 
@@ -134,25 +155,36 @@ def get_version_info(*, repo_root: Path | None = None) -> VersionInfo:
 
 
 def format_version(info: VersionInfo | None = None, *, prog: str = "llama-handler") -> str:
-    """Format `--version` string with release/commit provenance.
+    """Format `--version` using Variant A provenance and full ISO-8601 commit timestamp.
 
     Examples:
-      - Release (clean):      `llama-handler 0.2.1 (964d15d 2026-12-14)`
-      - Release (dirty):      `llama-handler 0.2.1 (964d15d --dirty 2026-12-14)`
-      - Post-release (clean): `llama-handler 0.2.1 (347fdd9 +3 commits 2026-12-21)`
-      - Post-release (dirty): `llama-handler 0.2.1 (347fdd9 +3 commits --dirty 2026-12-21)`
+      - Release (clean):
+        `llama-handler 0.3.0 (964d15d, 2026-12-14T12:00:00Z)`
+      - Release (dirty):
+        `llama-handler 0.3.0-964d15d-dirty (at v0.3.0 (964d15d), dirty, 2026-12-14T12:00:00Z)`
+      - Post-release (clean):
+        `llama-handler 0.3.0-347fdd9 (3 commits ahead of v0.3.0 (964d15d), 2026-12-21T12:00:00Z)`
+      - Post-release (dirty):
+        `llama-handler 0.3.0-347fdd9-dirty (3 commits ahead of v0.3.0 (964d15d), dirty, ...)`
     """
     vi = info if info is not None else get_version_info()
     if not vi.commit:
         return f"{prog} {vi.version}"
 
-    parts: list[str] = [vi.commit]
-    if vi.commits_since_tag is not None and vi.commits_since_tag > 0:
-        noun = "commit" if vi.commits_since_tag == 1 else "commits"
-        parts.append(f"+{vi.commits_since_tag} {noun}")
+    details: list[str] = []
+    if vi.is_release:
+        details.append(vi.commit)
+    elif vi.base_tag is not None and vi.commits_since_tag is not None:
+        tag_ref = f"{vi.base_tag} ({vi.base_tag_commit})" if vi.base_tag_commit else vi.base_tag
+        if vi.commits_since_tag == 0:
+            details.append(f"at {tag_ref}")
+        else:
+            noun = "commit" if vi.commits_since_tag == 1 else "commits"
+            details.append(f"{vi.commits_since_tag} {noun} ahead of {tag_ref}")
     if vi.dirty:
-        parts.append("--dirty")
+        details.append("dirty")
     if vi.date:
-        parts.append(vi.date)
+        details.append(vi.date)
 
-    return f"{prog} {vi.version} ({' '.join(parts)})"
+    suffix = f" ({', '.join(details)})" if details else ""
+    return f"{prog} {vi.display_version}{suffix}"

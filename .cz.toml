@@ -1,0 +1,18 @@
+[tool.commitizen]
+name = "cz_conventional_commits"
+version = "0.3.0"
+tag_format = "v$version"
+update_changelog_on_bump = true
+changelog_incremental = true
+changelog_merge_prerelease = true
+version_files = [
+    "pyproject.toml:^version",
+    "src/llama_handler/__init__.py:^__version__",
+]
+change_type_order = ["Added", "Changed", "Fixed", "Removed", "Security"]
+
+[tool.commitizen.change_type_map]
+feat = "Added"
+fix = "Fixed"
+refactor = "Changed"
+perf = "Changed"

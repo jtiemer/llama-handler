@@ -73,7 +73,13 @@ def _resolve_reserves_from_cli_or_prompt(
 
 
 def cmd_config(args: argparse.Namespace) -> None:
-    action = args.config_action
+    action = getattr(args, "config_action", None)
+    if not action:
+        from llama_handler.cli.main import build_parser
+
+        sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        print(sub._name_parser_map["config"].format_help(), end="")
+        return
     if action == "scan":
         _cmd_models_scan(args)
         return

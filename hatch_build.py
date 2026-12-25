@@ -39,13 +39,14 @@ class CustomBuildHook(BuildHookInterface):
             return
 
         pkg_ver = self.metadata.version
-        date = _git(["show", "-s", "--format=%cs", "HEAD"], root)
+        date = _git(["show", "-s", "--format=%cI", "HEAD"], root)
         described = _git(["describe", "--tags", "--long", "--dirty", "--abbrev=7"], root)
 
         commit: str | None = None
         commits_since_tag: int | None = None
         dirty = False
         base_tag: str | None = None
+        base_tag_commit: str | None = None
         display_ver = pkg_ver
 
         if described:
@@ -55,6 +56,7 @@ class CustomBuildHook(BuildHookInterface):
                 commits_since_tag = int(m.group("distance"))
                 commit = m.group("commit")
                 dirty = bool(m.group("dirty"))
+                base_tag_commit = _git(["rev-parse", "--short=7", f"{base_tag}^{{commit}}"], root)
                 if base_tag.startswith("v") and len(base_tag) > 1 and base_tag[1].isdigit():
                     display_ver = base_tag[1:]
                 else:
@@ -74,6 +76,7 @@ class CustomBuildHook(BuildHookInterface):
             f"DIRTY = {dirty!r}\n"
             f"DATE = {date!r}\n"
             f"BASE_TAG = {base_tag!r}\n"
+            f"BASE_TAG_COMMIT = {base_tag_commit!r}\n"
         )
         target.write_text(content, encoding="utf-8")
         build_data.setdefault("artifacts", []).append("src/llama_handler/_build_info.py")

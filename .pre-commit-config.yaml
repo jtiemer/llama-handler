@@ -40,6 +40,12 @@ repos:
     hooks:
       - id: shellcheck
 
+  - repo: https://github.com/commitizen-tools/commitizen
+    rev: v3.27.0
+    hooks:
+      - id: commitizen
+        stages: [commit-msg]
+
   - repo: local
     hooks:
       - id: no-local-home-paths

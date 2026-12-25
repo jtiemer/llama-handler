@@ -598,7 +598,8 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Manage master models-config.yaml (init, memory, render, import-webui, scan, show)",
     )
-    cfg_sub = p_cfg.add_subparsers(dest="config_action", required=True)
+    p_cfg.set_defaults(func=cmd_config)
+    cfg_sub = p_cfg.add_subparsers(dest="config_action", required=False)
 
     p_cfg_init = cfg_sub.add_parser(
         "init", parents=[common], help="Create ~/.config/llama-handler/models-config.yaml from skeleton"
@@ -704,6 +705,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_comp.add_argument(
         "completion_action",
+        nargs="?",
+        default=None,
         choices=["bash", "zsh", "fish", "install"],
         help="Print script (`bash`, `zsh`, `fish`) or install user-local completion (`install`)",
     )

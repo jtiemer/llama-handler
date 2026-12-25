@@ -85,3 +85,34 @@ def test_ci_tools_env_security_md_and_dependabot():
         assert entry["target-branch"] == "main"
         assert entry["commit-message"]["prefix"] in {"chore", "fix"}
         assert entry["commit-message"]["include"] == "scope"
+
+
+def test_governance_commitizen_parity_and_release_python_matrix():
+    import llama_handler
+
+    assert (ROOT / ".editorconfig").is_file()
+    assert (ROOT / "CONTRIBUTING.md").is_file()
+    assert (ROOT / ".github" / "CODEOWNERS").is_file()
+    assert "@jtiemer" in (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+
+    # Verify .cz.toml == pyproject.toml == llama_handler.__version__ parity
+    cz_text = (ROOT / ".cz.toml").read_text(encoding="utf-8")
+    py_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    cz_match = re.search(r'^version\s*=\s*"([^"]+)"', cz_text, re.MULTILINE)
+    py_match = re.search(r'^version\s*=\s*"([^"]+)"', py_text, re.MULTILINE)
+    assert cz_match and py_match
+    assert cz_match.group(1) == py_match.group(1) == llama_handler.__version__
+
+    # Verify commitizen commit-msg hook in .pre-commit-config.yaml
+    pc_text = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "commitizen-tools/commitizen" in pc_text
+    assert "commit-msg" in pc_text
+
+    # Verify release.yml gates publishing on python-matrix aligned with ci.yml
+    ci_doc = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    rel_doc = yaml.safe_load((WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8"))
+    ci_py = ci_doc["jobs"]["lint-and-test"]["strategy"]["matrix"]["python-version"]
+    rel_py = rel_doc["jobs"]["python-matrix"]["strategy"]["matrix"]["python-version"]
+    assert rel_py == ci_py
+    assert "python-matrix" in rel_doc["jobs"]["build-python"]["needs"]
+    assert "python-matrix" in rel_doc["jobs"]["build-arch"]["needs"]
