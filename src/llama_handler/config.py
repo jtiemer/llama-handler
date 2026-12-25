@@ -7,6 +7,7 @@ import importlib.resources
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 from collections.abc import Callable
@@ -41,6 +42,23 @@ ALL_ENGINES = {"llama-rocm", "llama-vulkan", "radiance"}
 MEMORY_RESERVE_KEYS = ("min_vram_free_mib", "min_ram_free_mib", "max_llm_ram_mib")
 _GGUF_SHARD_RE = re.compile(r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE)
 _YAML12_BOOL_RE = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
+_GGUF_SCALAR_SIZES: dict[int, int] = {
+    0: 1,  # UINT8
+    1: 1,  # INT8
+    2: 2,  # UINT16
+    3: 2,  # INT16
+    4: 4,  # UINT32
+    5: 4,  # INT32
+    6: 4,  # FLOAT32
+    7: 1,  # BOOL
+    10: 8,  # UINT64
+    11: 8,  # INT64
+    12: 8,  # FLOAT64
+}
+_NON_LLM_GGUF_AUDIO_ARCHS = frozenset({"parakeet", "whisper", "kokoro", "piper", "bark", "orpheus"})
+_NON_LLM_GGUF_IMAGE_ARCHS = frozenset(
+    {"flux", "flux2", "sd", "sd1", "sd2", "sd3", "sdxl", "qwen_image", "wan", "ltx"}
+)
 
 
 class _Yaml12SafeLoader(yaml.SafeLoader):
@@ -72,10 +90,11 @@ class ScannedModel:
     """One model discovered inside the Hugging Face hub cache."""
 
     repo_id: str
-    kind: str  # "gguf" | "rad" | "checkpoint"
+    kind: str  # "gguf" | "gguf-audio" | "gguf-image" | "rad" | "checkpoint"
     engines: list[str]
     files: list[str]  # relative paths under hf_cache/hub/
     quant_tags: list[str] = field(default_factory=list)
+    architecture: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1341,6 +1360,85 @@ def inspect_all_models(cfg: MasterConfig) -> dict[str, TargetModelCheck]:
     }
 
 
+def read_gguf_architecture(path: Path, *, max_kv: int = 128) -> str | None:
+    """Read ``general.architecture`` from a GGUF v2/v3 header, or return None if unavailable."""
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(24)
+            if len(header) < 24 or header[:4] != b"GGUF":
+                return None
+            version, _n_tensors, n_kv = struct.unpack("<IQQ", header[4:24])
+            if version not in {2, 3}:
+                return None
+
+            def _read_exact(n: int) -> bytes | None:
+                data = fh.read(n)
+                return data if len(data) == n else None
+
+            def _read_str(*, max_len: int = 65536) -> str | None:
+                raw_len = _read_exact(8)
+                if raw_len is None:
+                    return None
+                slen = struct.unpack("<Q", raw_len)[0]
+                if slen > max_len:
+                    return None
+                raw = _read_exact(slen)
+                return raw.decode("utf-8", "replace") if raw is not None else None
+
+            def _skip_value(vtype: int, depth: int = 0) -> bool:
+                if depth > 4:
+                    return False
+                if vtype in _GGUF_SCALAR_SIZES:
+                    fh.seek(_GGUF_SCALAR_SIZES[vtype], os.SEEK_CUR)
+                    return True
+                if vtype == 8:  # STRING
+                    raw_len = _read_exact(8)
+                    if raw_len is None:
+                        return False
+                    slen = struct.unpack("<Q", raw_len)[0]
+                    fh.seek(slen, os.SEEK_CUR)
+                    return True
+                if vtype == 9:  # ARRAY
+                    arr_hdr = _read_exact(12)
+                    if arr_hdr is None:
+                        return False
+                    elem_type, count = struct.unpack("<IQ", arr_hdr)
+                    if elem_type in _GGUF_SCALAR_SIZES:
+                        fh.seek(count * _GGUF_SCALAR_SIZES[elem_type], os.SEEK_CUR)
+                        return True
+                    if count > 200_000:
+                        return False
+                    return all(_skip_value(elem_type, depth + 1) for _ in range(count))
+                return False
+
+            for _ in range(min(n_kv, max_kv)):
+                key = _read_str(max_len=1024)
+                if key is None:
+                    return None
+                raw_type = _read_exact(4)
+                if raw_type is None:
+                    return None
+                vtype = struct.unpack("<I", raw_type)[0]
+                if key == "general.architecture" and vtype == 8:
+                    return _read_str(max_len=256)
+                if not _skip_value(vtype):
+                    return None
+    except OSError:
+        return None
+    return None
+
+
+def _classify_gguf_kind_and_engines(arch: str | None) -> tuple[str, list[str]]:
+    """Map GGUF ``general.architecture`` to ``(kind, supported_engines)``."""
+    if arch:
+        low = arch.strip().lower()
+        if low in _NON_LLM_GGUF_AUDIO_ARCHS or low.startswith(("parakeet", "whisper")):
+            return "gguf-audio", []
+        if low in _NON_LLM_GGUF_IMAGE_ARCHS:
+            return "gguf-image", []
+    return "gguf", ["llama-rocm", "llama-vulkan"]
+
+
 def scan_hf_cache(hf_cache: Path) -> list[ScannedModel]:
     """Scan `<hf_cache>/hub/models--*` and classify each cached model by engine."""
     hub_dir = hf_cache / "hub"
@@ -1382,13 +1480,16 @@ def scan_hf_cache(hf_cache: Path) -> list[ScannedModel]:
                     q = rel_snap.parts[0]
                     if q not in quants:
                         quants.append(q)
+            arch = read_gguf_architecture(gguf_files[0])
+            kind, engines = _classify_gguf_kind_and_engines(arch)
             results.append(
                 ScannedModel(
                     repo_id=repo_id,
-                    kind="gguf",
-                    engines=["llama-rocm", "llama-vulkan"],
+                    kind=kind,
+                    engines=engines,
                     files=[str(f.relative_to(hub_dir)) for f in gguf_files],
                     quant_tags=quants,
+                    architecture=arch,
                 )
             )
         elif safetensors and has_config_json:

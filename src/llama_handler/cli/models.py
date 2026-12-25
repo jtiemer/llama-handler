@@ -102,6 +102,7 @@ def _cmd_models_scan(args: argparse.Namespace) -> None:
                         "engines": s.engines,
                         "quant_tags": s.quant_tags,
                         "files": s.files,
+                        "architecture": s.architecture,
                     }
                     for s in scanned
                 ],
@@ -116,9 +117,10 @@ def _cmd_models_scan(args: argparse.Namespace) -> None:
     print(f"{'KIND':<10}  {'ENGINES':<26}  REPO")
     print(f"{'-' * 10}  {'-' * 26}  {'-' * 44}")
     for s in scanned:
-        eng = ",".join(s.engines)
+        eng = ",".join(s.engines) or "(unsupported)"
         qnote = f"  [{', '.join(s.quant_tags)}]" if s.quant_tags else ""
-        print(f"{s.kind:<10}  {eng:<26}  {s.repo_id}{qnote}")
+        anote = f"  (arch: {s.architecture})" if not s.engines and s.architecture else ""
+        print(f"{s.kind:<10}  {eng:<26}  {s.repo_id}{qnote}{anote}")
 
 
 def _find_live_model(models: list, selector: str):
