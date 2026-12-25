@@ -1,0 +1,94 @@
+# =============================================================================
+# Caddy TLS Reverse Proxy for llama-handler (Radiance + llama.cpp)
+#
+# Terminates HTTPS for both localhost and PROXY_REMOTE_HOST on a shared
+# Podman network (`llm-net`), enforces Bearer authentication, blocks Radiance
+# administrative routes from proxy access, and returns fail-fast OpenAI-format
+# HTTP 503 (`resource_unavailable`) when a backend container is stopped.
+# =============================================================================
+{
+	admin off
+	auto_https disable_redirects
+	log {
+		output stdout
+		format json
+	}
+}
+
+(llm_routes) {
+	log {
+		output stdout
+		format json
+	}
+
+	# Always block Radiance administrative and diagnostic routes through the proxy
+	# (local operator CLI accesses http://127.0.0.1:8080 directly). Checked before
+	# Bearer auth so remote/unauthenticated probes deterministically receive 403.
+	@radiance_admin path /radiance/admin /radiance/admin/* /radiance/diagnostics /radiance/diagnostics/*
+	handle @radiance_admin {
+		header Content-Type application/json
+		respond `{"error":{"message":"Administrative endpoints are disabled on the TLS proxy.","type":"forbidden","code":"admin_forbidden"}}` 403
+	}
+
+	# Fail-closed Bearer authentication for all proxied inference routes.
+	@unauthorized {
+		not header Authorization "Bearer {$LLM_PROXY_API_KEY}"
+	}
+	handle @unauthorized {
+		header Content-Type application/json
+		header WWW-Authenticate `Bearer realm="llama-handler"`
+		respond `{"error":{"message":"Missing or invalid Bearer token.","type":"authentication_error","code":"invalid_api_key"}}` 401
+	}
+
+	# Radiance OpenAI-compatible API (/radiance/v1/*, /radiance/health, ...)
+	handle_path /radiance/* {
+		reverse_proxy {$RADIANCE_UPSTREAM:radiance:8080} {
+			flush_interval -1
+			header_up Authorization "Bearer {$RADIANCE_API_KEY}"
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 360s
+				read_timeout 360s
+			}
+		}
+	}
+
+	# llama.cpp OpenAI-compatible API (/llamacpp/v1/*, /llamacpp/health, ...)
+	handle_path /llamacpp/* {
+		reverse_proxy {$LLAMACPP_UPSTREAM:llama-rocm:8080} {
+			flush_interval -1
+			header_up -Authorization
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 360s
+				read_timeout 360s
+			}
+		}
+	}
+
+	# Deterministic JSON 404 for unmatched paths
+	handle {
+		header Content-Type application/json
+		respond `{"error":{"message":"Unknown endpoint. Use /radiance/v1/* or /llamacpp/v1/*.","type":"invalid_request_error","code":"not_found"}}` 404
+	}
+
+	# Fail-fast OpenAI-compatible 503 when a backend container is stopped (NXDOMAIN -> 502)
+	handle_errors {
+		@upstream_down expression `{err.status_code} in [502, 503, 504]`
+		handle @upstream_down {
+			header Content-Type application/json
+			header Retry-After 5
+			respond `{"error":{"message":"Requested inference backend is not running or unavailable.","type":"service_unavailable","code":"resource_unavailable"}}` 503
+		}
+	}
+}
+
+https://localhost:{$PROXY_HTTPS_PORT:8443}, https://127.0.0.1:{$PROXY_HTTPS_PORT:8443} {
+	tls internal
+	import llm_routes
+}
+
+https://{$PROXY_REMOTE_HOST:llm.internal}:{$PROXY_HTTPS_PORT:8443} {
+	tls {$CADDY_TLS_DIRECTIVE:internal}
+	import llm_routes
+}
