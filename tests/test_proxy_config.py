@@ -60,3 +60,22 @@ def test_export_ca_and_verify_scripts_enforce_strict_tls():
     assert "--insecure" not in verify_text
     assert "resource_unavailable" in verify_text
     assert "/radiance/admin/fleet" in verify_text
+
+
+def test_quadlet_unit_and_runbook_exist():
+    quadlet = PROXY_DIR / "caddy-llm.container"
+    readme = PROXY_DIR / "README.md"
+    assert quadlet.is_file()
+    assert readme.is_file()
+
+    q_text = quadlet.read_text(encoding="utf-8")
+    assert "Image=docker.io/library/caddy:2.11.9-alpine" in q_text
+    assert "Network=llm-net" in q_text
+    assert "Volume=caddy_data:/data" in q_text
+    assert "Volume=caddy_config:/config" in q_text
+    assert "WantedBy=default.target" in q_text
+
+    r_text = readme.read_text(encoding="utf-8")
+    assert "verify.sh" in r_text
+    assert "LLM_PROXY_API_KEY" in r_text
+    assert "caddy-llm.service" in r_text

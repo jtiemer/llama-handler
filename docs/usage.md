@@ -99,7 +99,11 @@ Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default 
 
 ### Radiance Container Details
 
-Runs with `--network host`, `--init`, `--ulimit memlock=-1`, `--stop-timeout 60`, `/dev/kfd`, `/dev/dri`, and podman group propagation (`--annotation run.oci.keep_original_groups=1`, or `--group-add <render/video>` on Docker). Binds `127.0.0.1:<port>` by default so keyless loopback admin routes work directly; `--lan` binds `0.0.0.0:<port>` and requires `RADIANCE_API_KEY` (passed via `-e RADIANCE_API_KEY`, never embedded in YAML/argv) unless `--allow-keyless-lan` is set.
+Runs with `--network host` by default, `--init`, `--ulimit memlock=-1`, `--stop-timeout 60`, `/dev/kfd`, `/dev/dri`, and podman group propagation (`--annotation run.oci.keep_original_groups=1`, or `--group-add <render/video>` on Docker). Binds `127.0.0.1:<port>` by default so keyless loopback admin routes work directly; `--lan` binds `0.0.0.0:<port>` and requires `RADIANCE_API_KEY` (passed via `-e RADIANCE_API_KEY`, never embedded in YAML/argv) unless `--allow-keyless-lan` is set.
+
+### TLS / HTTPS Reverse Proxy (`--network llm-net`)
+
+For TLS-terminated access (both `localhost` and remote LAN/VPN clients) with Bearer authentication, blocked admin routes, and fail-fast HTTP `503` responses when a backend container is stopped, set `network: llm-net` in `models-config.yaml` (or pass `--network llm-net` / `LLAMA_HANDLER_NETWORK=llm-net`) and deploy the bundled Caddy proxy stack. See [ops/llm-proxy/README.md](../ops/llm-proxy/README.md) for Quadlet setup, CA trust, verification, and key rotation.
 
 ### Model & Parallelism Commands
 
