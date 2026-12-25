@@ -620,3 +620,85 @@ def test_scan_hf_cache_classifies_gguf_by_architecture(tmp_path: Path):
     assert scanned["org/flux-gguf"].kind == "gguf-image"
     assert scanned["org/flux-gguf"].engines == []
     assert scanned["org/flux-gguf"].architecture == "flux"
+
+
+def test_presets_mmproj_resolution_and_suppression(tmp_path: Path):
+    """Cached mmproj GGUF is resolved when no-mmproj is false, suppressed when true."""
+    from llama_handler.config import MissingModel, build_presets_context, inspect_target_models
+
+    hf_cache = tmp_path / "hf"
+    snap = hf_cache / "hub" / "models--org--VLM-GGUF" / "snapshots" / "rev1"
+    snap.mkdir(parents=True)
+    (snap / "vlm-Q4_K_M.gguf").write_bytes(b"weights")
+    (snap / "mmproj-model-bf16.gguf").write_bytes(b"mmproj-bf16")
+    (snap / "mmproj-model-f16.gguf").write_bytes(b"mmproj-f16")
+
+    rad_cfg = tmp_path / "radiance.yaml"
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        f"""
+version: 1
+paths:
+  hf_cache: {hf_cache}
+  radiance_config: {rad_cfg}
+llama:
+  defaults:
+    no-mmproj: true
+models:
+  vlm-disabled:
+    engines: [llama-rocm]
+    llama:
+      preset_name: vlm-disabled
+      hf-repo: org/VLM-GGUF:Q4_K_M
+  vlm-auto:
+    engines: [llama-rocm]
+    llama:
+      preset_name: vlm-auto
+      hf-repo: org/VLM-GGUF:Q4_K_M
+      no-mmproj: false
+  vlm-explicit:
+    engines: [llama-rocm]
+    llama:
+      preset_name: vlm-explicit
+      hf-repo: org/VLM-GGUF:Q4_K_M
+      no-mmproj: false
+      mmproj: mmproj-model-f16.gguf
+  vlm-missing-mmproj:
+    engines: [llama-rocm]
+    llama:
+      preset_name: vlm-missing-mmproj
+      hf-repo: org/VLM-GGUF:Q4_K_M
+      no-mmproj: false
+      mmproj: hf:org/Missing-MMProj:mmproj.gguf
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_master_config(cfg_path, hardware_override="r9700")
+    missing: list[MissingModel] = []
+    ctx = build_presets_context(cfg, missing_out=missing)
+    by_name = {s["name"]: s["options"] for s in ctx["sections"]}
+
+    # Global no-mmproj: true suppresses mmproj emission.
+    assert "mmproj" not in by_name["vlm-disabled"]
+
+    # Per-model no-mmproj: false auto-resolves cached mmproj (preferring bf16).
+    assert by_name["vlm-auto"]["mmproj"] == (
+        "/root/.cache/huggingface/hub/models--org--VLM-GGUF/snapshots/rev1/mmproj-model-bf16.gguf"
+    )
+    assert by_name["vlm-auto"]["no-mmproj"] == "false"
+
+    # Explicit relative filename selects the requested projector.
+    assert by_name["vlm-explicit"]["mmproj"] == (
+        "/root/.cache/huggingface/hub/models--org--VLM-GGUF/snapshots/rev1/mmproj-model-f16.gguf"
+    )
+
+    # Missing explicit mmproj omits the section and reports MissingModel consistently.
+    assert "vlm-missing-mmproj" not in by_name
+    assert len(missing) == 1
+    assert missing[0].display_id == "vlm-missing-mmproj (mmproj)"
+    assert missing[0].repo_id == "org/Missing-MMProj"
+
+    check = inspect_target_models(cfg, "llama-rocm")
+    assert [m.display_id for m in check.missing] == ["vlm-missing-mmproj (mmproj)"]
+    assert {a.display_id for a in check.available} == {"vlm-disabled", "vlm-auto", "vlm-explicit"}
