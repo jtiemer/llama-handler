@@ -1,0 +1,37 @@
+# =============================================================================
+# Rootless Podman Quadlet unit for the llama-handler Caddy TLS Reverse Proxy
+#
+# Install:
+#   mkdir -p ~/.config/containers/systemd ~/.config/llama-handler
+#   cp ops/llm-proxy/Caddyfile ~/.config/llama-handler/Caddyfile
+#   cp ops/llm-proxy/proxy.env.example ~/.config/llama-handler/proxy.env
+#   chmod 600 ~/.config/llama-handler/proxy.env   # edit secrets & hostname
+#   cp ops/llm-proxy/caddy-llm.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user start caddy-llm.service
+#   loginctl enable-linger "$USER"
+# =============================================================================
+
+[Unit]
+Description=Caddy TLS Reverse Proxy for llama-handler (Radiance + llama.cpp)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=caddy-llm
+Image=docker.io/library/caddy:2.11.9-alpine
+Network=llm-net
+EnvironmentFile=%h/.config/llama-handler/proxy.env
+PublishPort=8443:8443/tcp
+Volume=%h/.config/llama-handler/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+Volume=caddy_data:/data
+Volume=caddy_config:/config
+AutoUpdate=local
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target
