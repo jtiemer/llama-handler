@@ -559,6 +559,112 @@ def _find_gguf_in_snapshot(snap: Path, selector: str | None) -> tuple[Path | Non
     return _verify_gguf_shards(candidates[0])
 
 
+def _is_truthy_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int | float):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def _snapshot_dir_for_container_model_path(hf_cache: Path, container_path: str) -> Path | None:
+    """Return the host snapshot directory for a resolved `/root/.cache/huggingface/hub/...` model path."""
+    prefix = "/root/.cache/huggingface/hub/"
+    if not container_path.startswith(prefix):
+        return None
+    rel = Path(container_path[len(prefix) :].lstrip("/"))
+    if len(rel.parts) >= 3 and rel.parts[0].startswith("models--") and rel.parts[1] == "snapshots":
+        snap = hf_cache / "hub" / rel.parts[0] / "snapshots" / rel.parts[2]
+        if snap.is_dir():
+            return snap
+    return None
+
+
+def _find_mmproj_in_snapshot(snap: Path, selector: str | None = None) -> tuple[Path | None, str | None]:
+    """Locate a cached `*mmproj*.gguf` file in `snap`, optionally matching a filename/selector."""
+    mmprojs = [f for f in sorted(snap.rglob("*.gguf")) if "mmproj" in f.name.lower() and f.is_file()]
+    if not mmprojs:
+        return None, "no mmproj GGUF file found in cached snapshot"
+
+    if selector:
+        sel = selector.strip().lstrip("/")
+        direct = snap / sel
+        if direct.is_file():
+            return direct, None
+        sel_name = Path(sel).name.lower()
+        exact = [f for f in mmprojs if f.name.lower() == sel_name]
+        if exact:
+            return exact[0], None
+        partial = [f for f in mmprojs if sel.lower() in f.name.lower()]
+        if partial:
+            return partial[0], None
+        return None, f"mmproj '{selector}' not found in cached snapshot"
+
+    # Prefer higher-precision projectors (bf16 > f16 > f32) when multiple exist.
+    for pref in ("bf16", "f16", "f32"):
+        for f in mmprojs:
+            if pref in f.name.lower():
+                return f, None
+    return mmprojs[0], None
+
+
+def _resolve_llama_mmproj_entry(
+    hf_cache: Path,
+    raw_spec: str,
+    *,
+    snap_hint: Path | None = None,
+) -> tuple[str | None, str, str | None, tuple[str, ...], str]:
+    """Resolve an explicit llama.cpp `mmproj` spec strictly against `<hf_cache>/hub`."""
+    hub_dir = hf_cache / "hub"
+    spec = raw_spec.strip()
+    if not spec:
+        return None, spec, None, (), "empty mmproj spec"
+
+    if spec.startswith("hf:"):
+        repo_id, subfile = _parse_hf_repo_spec(spec)
+        include = _hf_file_include_patterns(subfile) if subfile else ("*mmproj*.gguf",)
+        if not repo_id:
+            return None, spec, None, include, f"invalid hf mmproj spec '{spec}'"
+        snap = _resolve_hf_snapshot(hub_dir, repo_id)
+        if snap is None:
+            return None, spec, repo_id, include, "not found in Hugging Face hub cache"
+        chosen, err = _find_mmproj_in_snapshot(snap, subfile)
+        if chosen is None:
+            return None, spec, repo_id, include, err or "matching mmproj not cached"
+        return (
+            f"/root/.cache/huggingface/hub/{chosen.relative_to(hub_dir).as_posix()}",
+            spec,
+            repo_id,
+            include,
+            "",
+        )
+
+    if spec.startswith("hf_hub:"):
+        rel = spec[len("hf_hub:") :].lstrip("/")
+        host_file = hub_dir / rel
+        if not host_file.is_file():
+            return None, spec, None, (), f"mmproj not found in {hub_dir}"
+        return f"/root/.cache/huggingface/hub/{rel}", spec, None, (), ""
+
+    prefix = "/root/.cache/huggingface/hub/"
+    if spec.startswith(prefix):
+        rel = spec[len(prefix) :].lstrip("/")
+        host_file = hub_dir / rel
+        if not host_file.is_file():
+            return None, spec, None, (), f"mmproj not found in {hub_dir}"
+        return f"{prefix}{rel}", spec, None, (), ""
+
+    if not spec.startswith("/") and snap_hint is not None:
+        chosen, err = _find_mmproj_in_snapshot(snap_hint, spec)
+        if chosen is None:
+            return None, spec, None, (), err or f"mmproj '{spec}' not found in snapshot"
+        return f"/root/.cache/huggingface/hub/{chosen.relative_to(hub_dir).as_posix()}", spec, None, (), ""
+
+    return spec, spec, None, (), ""
+
+
 def _resolve_llama_model_entry(
     hf_cache: Path,
     opts: dict[str, Any],
@@ -790,6 +896,38 @@ def build_presets_context(
         opts["model"] = resolved_model
         opts.pop("hf-repo", None)
         opts.pop("hf-file", None)
+
+        # Resolve cached multimodal projector (`mmproj`) unless `no-mmproj` is enabled.
+        eff_no_mmproj = opts["no-mmproj"] if "no-mmproj" in opts else raw_defaults.get("no-mmproj", False)
+        if _is_truthy_flag(eff_no_mmproj):
+            opts.pop("mmproj", None)
+        else:
+            model_snap = _snapshot_dir_for_container_model_path(cfg.hf_cache, resolved_model)
+            if opts.get("mmproj"):
+                mm_path, mm_spec, mm_repo, mm_inc, mm_reason = _resolve_llama_mmproj_entry(
+                    cfg.hf_cache, str(opts["mmproj"]), snap_hint=model_snap
+                )
+                if mm_path is None:
+                    if missing_out is not None:
+                        missing_out.append(
+                            MissingModel(
+                                model_key=str(model_key),
+                                display_id=f"{section_name} (mmproj)",
+                                engine="llama",
+                                engines=target_engines,
+                                spec=mm_spec,
+                                repo_id=mm_repo,
+                                include=mm_inc,
+                                reason=f"mmproj: {mm_reason}",
+                            )
+                        )
+                    continue
+                opts["mmproj"] = mm_path
+            elif model_snap is not None:
+                auto_mm, _ = _find_mmproj_in_snapshot(model_snap)
+                if auto_mm is not None:
+                    rel_mm = auto_mm.relative_to(cfg.hf_cache / "hub").as_posix()
+                    opts["mmproj"] = f"/root/.cache/huggingface/hub/{rel_mm}"
 
         # On unified-memory APUs (Strix Halo), CPU tensor overrides copy RAM to RAM
         # and hurt performance; strip unless the profile block explicitly re-set it.
@@ -1337,6 +1475,29 @@ def inspect_target_models(cfg: MasterConfig, target: str) -> TargetModelCheck:
                             repo_id=draft_repo,
                             include=draft_inc,
                             reason=f"draft model: {draft_reason}",
+                        )
+                    )
+                    continue
+            llama_defaults = (cfg.raw.get("llama") or {}).get("defaults") or {}
+            eff_no_mmproj = (
+                opts["no-mmproj"] if "no-mmproj" in opts else llama_defaults.get("no-mmproj", False)
+            )
+            if not _is_truthy_flag(eff_no_mmproj) and opts.get("mmproj"):
+                model_snap = _snapshot_dir_for_container_model_path(cfg.hf_cache, resolved)
+                mm_path, mm_spec, mm_repo, mm_inc, mm_reason = _resolve_llama_mmproj_entry(
+                    cfg.hf_cache, str(opts["mmproj"]), snap_hint=model_snap
+                )
+                if mm_path is None:
+                    missing.append(
+                        MissingModel(
+                            model_key=str(model_key),
+                            display_id=f"{section_name} (mmproj)",
+                            engine="llama",
+                            engines=target_engines,
+                            spec=mm_spec,
+                            repo_id=mm_repo,
+                            include=mm_inc,
+                            reason=f"mmproj: {mm_reason}",
                         )
                     )
                     continue
