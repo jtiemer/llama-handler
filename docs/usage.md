@@ -1,9 +1,9 @@
 # Usage
 
 Full CLI flags, environment variables, `models-config.yaml` schema, and package layout.
-Install & Quickstart: [../README.md](../README.md) · Host setup & GPU profiles: [compatibility.md](compatibility.md) ·
-Architecture & ADRs: [architecture/overview.md](architecture/overview.md) · Metrics: [metrics.md](metrics.md) ·
-Benchmark: [benchmark.md](benchmark.md).
+Setup & Install: [setup.md](setup.md) · Compatibility & GPU profiles: [compatibility.md](compatibility.md) ·
+Architecture & ADRs: [architecture/overview.md](architecture/overview.md) · Reverse proxy: [reverse-proxy.md](reverse-proxy.md) ·
+Metrics: [metrics.md](metrics.md) · Benchmark: [benchmark.md](benchmark.md).
 
 ## Global Flags & Environment Variables
 
@@ -61,7 +61,7 @@ On the first interactive TTY invocation of `use`, `create`, `start`, `config ren
   - `hf_hub:<rel>` → `/models/<rel>` · `/models/...` → verified under `hf_cache/hub`
 - **HF-only downloads & deferred config updates**: Containers mount `<hf_cache>` read-only with `HF_HUB_OFFLINE=1` so neither Radiance nor llama.cpp downloads models internally. When `use`, `start`, `create`, or `load` encounters an uncached model, `llama-handler` warns, offers to start a detached background `hf download --cache-dir <hf_cache>/hub`, and—regardless of that answer—offers starting an alternative cached model/engine. While downloads run, container `start`/`stop`/`restart` keep working normally; `radiance.yaml` and `presets.ini` are updated automatically only once a download succeeds.
 - **Profile overrides** (`profiles.<r9700|strix-halo|generic>` under `llama`, `radiance`, or per-model blocks; `null` deletes a key). On `strix-halo` (unified memory): strips llama `override-tensor`, collapses Radiance `placement: expert_tiered` → `all_vram`, drops `prefix-cache-mib`, and injects ROCm UMA env vars (`HSA_ENABLE_SDMA=0`, `GPU_MAX_HEAP_SIZE=100`, `GPU_MAX_ALLOC_PERCENT=100`, `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`).
-- **Dynamic CPU performance mode** (`hardware.cpu_performance_mode: auto | on | off`, default `auto`): Automatically switches CPU frequency scaling to `performance` when a container starts and restores the prior setting when no managed container remains running (no flapping across engine switches). Supports writable sysfs (`energy_performance_preference` / `scaling_governor`), `powerprofilesctl`, and `tuned-adm` — see [`docs/compatibility.md#linux-host-setup`](compatibility.md#linux-host-setup) for the one-time `tmpfiles.d` and `RLIMIT_MEMLOCK` host setup.
+- **Dynamic CPU performance mode** (`hardware.cpu_performance_mode: auto | on | off`, default `auto`): Automatically switches CPU frequency scaling to `performance` when a container starts and restores the prior setting when no managed container remains running (no flapping across engine switches). Supports writable sysfs (`energy_performance_preference` / `scaling_governor`), `powerprofilesctl`, and `tuned-adm` — see [`docs/setup.md#one-time-linux-host-setup`](setup.md#one-time-linux-host-setup) for the one-time `tmpfiles.d` and `RLIMIT_MEMLOCK` host setup.
 
 ## Commands
 

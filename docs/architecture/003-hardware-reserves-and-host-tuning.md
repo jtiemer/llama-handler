@@ -36,7 +36,8 @@ and run rootless containers on interactive desktop systems where:
      silently OOM-killed.
 3. **One-time rootless `RLIMIT_MEMLOCK=unlimited` host setup**:
    - `llama-handler` passes `--ulimit memlock=-1` to Radiance, and documents the one-time PAM/systemd user limit
-     configuration (`docs/compatibility.md#linux-host-setup`) so rootless Podman can honor it.
+     configuration ([`docs/setup.md#one-time-linux-host-setup`](../setup.md#one-time-linux-host-setup)) so rootless
+     Podman can honor it.
 4. **Dynamic, rootless CPU `performance` switching (`cpu_power.py`)**:
    - Controlled by `hardware.cpu_performance_mode: auto | on | off` (default `auto`).
    - On container `start`/`create`/`use`, switches CPU scaling to `performance` via the first available rootless
@@ -50,4 +51,4 @@ and run rootless containers on interactive desktop systems where:
 - **Positive**: One `models-config.yaml` works across discrete RDNA4 and unified Strix Halo machines; pinned Radiance
   expert pools avoid NVMe swap stalls; CPU stays power-efficient at idle and ramps automatically during inference.
 - **Trade-off**: Achieving zero-`sudo` `RLIMIT_MEMLOCK` and sysfs EPP control requires a one-time root host setup step
-  documented in [docs/compatibility.md#linux-host-setup](../compatibility.md#linux-host-setup).
+  documented in [docs/setup.md#one-time-linux-host-setup](../setup.md#one-time-linux-host-setup).
