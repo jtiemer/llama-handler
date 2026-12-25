@@ -386,6 +386,7 @@ def build_llama_create_cmd(
     start: bool = True,
     image_override: str | None = None,
     gpu_index: str | None = None,
+    network: str | None = None,
 ) -> list[str]:
     """Build `<runtime> run -d ...` (or `create ...` when `start=False`) argv for llama.cpp."""
     rt = runtime or get_runtime()
@@ -427,6 +428,9 @@ def build_llama_create_cmd(
 
     if restart:
         cmd.extend(["--restart", restart])
+
+    if network:
+        cmd.extend(["--network", network])
 
     if memory_limit_mib is not None and memory_limit_mib > 0:
         cmd.extend(["--memory", f"{memory_limit_mib}m"])
@@ -495,12 +499,16 @@ def build_radiance_create_cmd(
     runtime: str | None = None,
     start: bool = True,
     image_override: str | None = None,
+    network: str | None = None,
 ) -> list[str]:
     """Build `<runtime> run -d ...` (or `create ...` when `start=False`) argv for `radiance`.
 
-    Uses `--network host` so Radiance's loopback operator check works seamlessly
-    without NAT masking the peer address, while binding `127.0.0.1` by default
-    (or `0.0.0.0` with `--lan`).
+    By default uses `--network host` so Radiance's loopback operator check works
+    seamlessly without NAT masking the peer address, while binding `127.0.0.1`
+    (or `0.0.0.0` with `--lan`). When a user-defined bridge `network` (e.g.
+    `llm-net` for a Caddy TLS reverse proxy) is specified, Radiance attaches to
+    that network and publishes its host port strictly on `127.0.0.1` unless
+    `--lan` is passed.
     """
     rt = runtime or get_runtime()
     tcfg = TARGETS["radiance"]
@@ -526,6 +534,9 @@ def build_radiance_create_cmd(
     rad_cfg_container_path = f"/etc/radiance/{rad_cfg_resolved.name}"
     data_dir = str(bundled_data_path("gemma3.jinja").parent.resolve())
 
+    bridge_network = bool(network and network != "host")
+    effective_net = network if bridge_network else "host"
+
     cmd: list[str] = [rt, "run", "-d"] if start else [rt, "create"]
     cmd.extend(
         [
@@ -536,11 +547,20 @@ def build_radiance_create_cmd(
             "--label",
             f"llama-handler.port={port}",
             "--network",
-            "host",
+            effective_net,
             "--stop-timeout",
             "60",
         ]
     )
+    if bridge_network:
+        cmd.extend(["-p", f"{port}:{port}" if lan else f"127.0.0.1:{port}:{port}"])
+        if not api_key:
+            print(
+                f"Note: running Radiance on bridge network '{effective_net}' without "
+                f"{DEFAULT_RADIANCE_API_KEY_ENV}; inference routes (/v1/*) work normally, "
+                f"while /admin/* routes require {DEFAULT_RADIANCE_API_KEY_ENV} due to container NAT.",
+                file=sys.stderr,
+            )
     for dev in tcfg["devices"]:
         cmd.extend(["--device", dev])
     if tcfg.get("needs_gpu_groups"):

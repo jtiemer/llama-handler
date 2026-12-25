@@ -1208,6 +1208,7 @@ def build_radiance_doc(
     port: int = DEFAULT_PORT,
     lan: bool = False,
     api_key_env: str | None = None,
+    container_network: str | None = None,
     parallel_forced: bool = False,
     missing_out: list[MissingModel] | None = None,
 ) -> dict[str, Any]:
@@ -1221,9 +1222,12 @@ def build_radiance_doc(
         die(f"invalid `radiance` section in {cfg.path}: expected mapping")
 
     server: dict[str, Any] = dict(rad_cfg.get("server") or {})
-    # Radiance runs with --network host so loopback operator checks see the
-    # real client socket; bind 127.0.0.1 by default and 0.0.0.0 only on --lan.
-    server["host"] = "0.0.0.0" if lan else "127.0.0.1"  # noqa: S104 - explicit --lan opt-in
+    # With --network host (default), bind 127.0.0.1 unless --lan is set.
+    # On a user-defined bridge network (e.g. llm-net behind a TLS proxy), bind
+    # 0.0.0.0 inside the isolated container namespace while the host port stays
+    # bound strictly to 127.0.0.1 unless --lan is passed.
+    bridge_network = bool(container_network and container_network != "host")
+    server["host"] = "0.0.0.0" if (lan or bridge_network) else "127.0.0.1"  # noqa: S104 - isolated container net or explicit --lan
     server["port"] = int(port)
 
     # API key: keyless on loopback unless RADIANCE_API_KEY is explicitly set;
@@ -1433,6 +1437,7 @@ def render_radiance_yaml(
     port: int = DEFAULT_PORT,
     lan: bool = False,
     api_key_env: str | None = None,
+    container_network: str | None = None,
     force: bool = False,
     parallel_forced: bool = False,
     missing_out: list[MissingModel] | None = None,
@@ -1450,6 +1455,7 @@ def render_radiance_yaml(
         port=port,
         lan=lan,
         api_key_env=api_key_env,
+        container_network=container_network,
         parallel_forced=parallel_forced,
         missing_out=missing_local,
     )
@@ -1767,6 +1773,30 @@ def scan_hf_cache(hf_cache: Path) -> list[ScannedModel]:
                 )
             )
     return results
+
+
+def get_container_network(cfg: MasterConfig | None, override: str | None = None) -> str | None:
+    """Resolve optional shared container network (CLI > env > models-config.yaml).
+
+    Returning `None` keeps engine defaults (`--network host` for Radiance,
+    default bridge for llama.cpp). Passing `default` or `none` explicitly opts
+    out of a configured network.
+    """
+    candidates: list[str | None] = [override, os.environ.get("LLAMA_HANDLER_NETWORK")]
+    if cfg is not None:
+        raw_net = cfg.raw.get("network")
+        if isinstance(raw_net, str):
+            candidates.append(raw_net)
+    for raw in candidates:
+        if raw is None:
+            continue
+        tok = raw.strip()
+        if not tok:
+            continue
+        if tok.lower() in {"default", "none"}:
+            return None
+        return tok
+    return None
 
 
 def get_radiance_image(cfg: MasterConfig | None) -> str:

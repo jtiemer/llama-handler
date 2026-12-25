@@ -16,6 +16,7 @@ from llama_handler.cli.models import _cmd_models_scan
 from llama_handler.common import DEFAULT_RADIANCE_API_KEY_ENV, die
 from llama_handler.config import (
     MissingModel,
+    get_container_network,
     get_llama_webui_settings,
     import_llama_webui_json,
     load_master_config,
@@ -239,11 +240,13 @@ def cmd_config(args: argparse.Namespace) -> None:
                 print(f"llama-webui:   {wp} ({w_note})")
         if which in {"all", "radiance"}:
             api_key_env = DEFAULT_RADIANCE_API_KEY_ENV if get_radiance_api_key() else None
+            container_network = get_container_network(cfg, getattr(args, "network", None))
             p, wrote = render_radiance_yaml(
                 cfg,
                 port=args.port,
                 lan=getattr(args, "lan", False),
                 api_key_env=api_key_env,
+                container_network=container_network,
                 force=args.force,
                 parallel_forced=parallel_forced,
                 missing_out=missing,

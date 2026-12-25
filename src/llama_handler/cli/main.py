@@ -216,6 +216,14 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
     )
     p.add_argument("--lan", action="store_true", help=f"Bind 0.0.0.0 instead of 127.0.0.1{suffix}")
     p.add_argument(
+        "--network",
+        default=None,
+        help=(
+            "Attach container to a user-defined container network (e.g. llm-net for Caddy TLS proxy; "
+            f"use 'default' to ignore models-config.yaml network){suffix}"
+        ),
+    )
+    p.add_argument(
         "--allow-keyless-lan",
         action="store_true",
         help="Allow Radiance --lan without RADIANCE_API_KEY (trusted LAN only!)",
@@ -654,6 +662,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--parallel", "-P", type=int, default=None, help="Override parallelism for this render"
     )
     p_cfg_render.add_argument("--lan", action="store_true", help="Render Radiance server.host as 0.0.0.0")
+    p_cfg_render.add_argument(
+        "--network",
+        default=None,
+        help="Target container network (bridge network renders Radiance server.host as 0.0.0.0)",
+    )
     p_cfg_render.add_argument(
         "--force", action="store_true", help="Overwrite even if target is newer than master YAML"
     )

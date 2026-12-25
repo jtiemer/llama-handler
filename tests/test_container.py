@@ -483,3 +483,69 @@ def test_config_mounts_use_parent_directory_for_live_atomic_reload(tmp_path: Pat
     assert f"{gen_dir.resolve()}:/etc/llama-handler:ro" in llama_cmd
     wb_idx = llama_cmd.index("--webui-config-file")
     assert llama_cmd[wb_idx + 1] == "/etc/llama-handler/custom-webui.json"
+
+
+def test_shared_bridge_network_keeps_loopback_isolation(tmp_path: Path, monkeypatch, capsys):
+    """Bridge network (`llm-net`) attaches both engines while keeping host binds on 127.0.0.1."""
+    monkeypatch.delenv("RADIANCE_API_KEY", raising=False)
+    monkeypatch.delenv("LLAMA_HANDLER_NETWORK", raising=False)
+    gen_dir = tmp_path / "generated"
+    gen_dir.mkdir()
+    rad_cfg = gen_dir / "radiance.yaml"
+    rad_cfg.write_text("server: {host: 0.0.0.0, port: 8080}\nmodels: {}\n", encoding="utf-8")
+
+    llama_cmd = container.build_llama_create_cmd(
+        "llama-rocm",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=None,
+        extra_args=[],
+        runtime="podman",
+        network="llm-net",
+    )
+    net_idx = llama_cmd.index("--network")
+    assert llama_cmd[net_idx + 1] == "llm-net"
+    assert "127.0.0.1:8080:8080" in llama_cmd
+    assert "8080:8080" not in llama_cmd
+
+    rad_cmd = container.build_radiance_create_cmd(
+        port=8080,
+        hf_cache=tmp_path,
+        radiance_config=rad_cfg,
+        runtime="podman",
+        network="llm-net",
+    )
+    rnet_idx = rad_cmd.index("--network")
+    assert rad_cmd[rnet_idx + 1] == "llm-net"
+    assert "127.0.0.1:8080:8080" in rad_cmd
+    assert "8080:8080" not in rad_cmd
+    assert "RADIANCE_API_KEY" in capsys.readouterr().err
+
+
+def test_get_container_network_precedence_and_radiance_host(tmp_path: Path, monkeypatch):
+    """CLI override > env var > models-config.yaml; bridge network binds 0.0.0.0 inside container."""
+    from llama_handler.config import build_radiance_doc, get_container_network, load_master_config
+
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        "version: 1\nnetwork: llm-net\nhardware:\n  profile: r9700\nmodels: {}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("LLAMA_HANDLER_NETWORK", raising=False)
+    cfg = load_master_config(cfg_path, hf_cache_override=str(tmp_path))
+
+    assert get_container_network(cfg) == "llm-net"
+    assert get_container_network(cfg, "default") is None
+    assert get_container_network(cfg, "custom-net") == "custom-net"
+
+    monkeypatch.setenv("LLAMA_HANDLER_NETWORK", "env-net")
+    assert get_container_network(cfg) == "env-net"
+    assert get_container_network(cfg, "cli-net") == "cli-net"
+
+    doc_host = build_radiance_doc(cfg, port=8080, lan=False, container_network=None)
+    assert doc_host["server"]["host"] == "127.0.0.1"
+
+    doc_bridge = build_radiance_doc(cfg, port=8080, lan=False, container_network="llm-net")
+    assert doc_bridge["server"]["host"] == "0.0.0.0"  # noqa: S104 - isolated container namespace
