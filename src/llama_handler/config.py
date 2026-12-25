@@ -40,6 +40,31 @@ LLAMA_ENGINES = {"llama-rocm", "llama-vulkan"}
 ALL_ENGINES = {"llama-rocm", "llama-vulkan", "radiance"}
 MEMORY_RESERVE_KEYS = ("min_vram_free_mib", "min_ram_free_mib", "max_llm_ram_mib")
 _GGUF_SHARD_RE = re.compile(r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE)
+_YAML12_BOOL_RE = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
+
+
+class _Yaml12SafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader using YAML 1.2 boolean rules (only true/false, not on/off/yes/no).
+
+    Prevents PyYAML 1.1 from coercing Radiance/llama.cpp mode strings such as
+    ``draft-coupling: on`` or ``prefill-tail-snapshot: off`` into booleans
+    (``true``/``false``), which Radiance rejects at startup.
+    """
+
+
+_Yaml12SafeLoader.yaml_implicit_resolvers = {
+    ch: [(tag, pat) for tag, pat in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for ch, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+for _bool_ch in ("t", "T", "f", "F"):
+    _Yaml12SafeLoader.yaml_implicit_resolvers.setdefault(_bool_ch, []).append(
+        ("tag:yaml.org,2002:bool", _YAML12_BOOL_RE)
+    )
+
+
+def load_yaml_safe(text: str) -> Any:
+    """Parse YAML safely with YAML 1.2 boolean semantics (preserving unquoted ``on``/``off``)."""
+    return yaml.load(text, Loader=_Yaml12SafeLoader)  # noqa: S506 - yaml.SafeLoader subclass
 
 
 @dataclass
@@ -309,7 +334,7 @@ def load_master_config(
             "or scan your Hugging Face cache."
         )
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        raw = load_yaml_safe(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
         die(f"invalid YAML in {path}: {exc}")
     if not isinstance(raw, dict):
