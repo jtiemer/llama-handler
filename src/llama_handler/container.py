@@ -431,10 +431,12 @@ def build_llama_create_cmd(
     if memory_limit_mib is not None and memory_limit_mib > 0:
         cmd.extend(["--memory", f"{memory_limit_mib}m"])
 
-    if webui_config_path is not None and not no_webui:
-        cmd.extend(
-            ["-v", f"{webui_config_path.expanduser().resolve()}:/etc/llama-handler/llama-webui.json:ro"]
-        )
+    resolved_webui: Path | None = (
+        webui_config_path.expanduser().resolve() if webui_config_path is not None and not no_webui else None
+    )
+    if resolved_webui is not None:
+        # Mount parent directory (not a single file) so atomic os.replace() re-renders stay visible live.
+        cmd.extend(["-v", f"{resolved_webui.parent}:/etc/llama-handler:ro"])
 
     cmd.extend(
         [
@@ -453,8 +455,8 @@ def build_llama_create_cmd(
     )
     if no_webui:
         cmd.append("--no-webui")
-    elif webui_config_path is not None:
-        cmd.extend(["--webui-config-file", "/etc/llama-handler/llama-webui.json"])
+    elif resolved_webui is not None:
+        cmd.extend(["--webui-config-file", f"/etc/llama-handler/{resolved_webui.name}"])
     if lan:
         print(
             "Warning: --lan binds the API to 0.0.0.0; llama-server has no API authentication.",
@@ -519,7 +521,9 @@ def build_radiance_create_cmd(
         )
 
     hub_path = str(hf_cache.expanduser().resolve() / "hub")
-    rad_cfg_path = str(radiance_config.expanduser().resolve())
+    rad_cfg_resolved = radiance_config.expanduser().resolve()
+    rad_cfg_dir = str(rad_cfg_resolved.parent)
+    rad_cfg_container_path = f"/etc/radiance/{rad_cfg_resolved.name}"
     data_dir = str(bundled_data_path("gemma3.jinja").parent.resolve())
 
     cmd: list[str] = [rt, "run", "-d"] if start else [rt, "create"]
@@ -579,7 +583,8 @@ def build_radiance_create_cmd(
             cmd.extend(["-e", f"ROCR_VISIBLE_DEVICES={gpu_tok}"])
 
     # Mount HF hub cache read-only at /models (relative symlinks inside hub/ stay valid).
-    # Mount generated radiance.yaml read-only at /etc/radiance/radiance.yaml.
+    # Mount generated radiance config directory read-only at /etc/radiance so atomic
+    # os.replace() updates remain visible to live /admin/reload without container restart.
     # Mount bundled chat templates read-only at /chat-templates.
     # Keep HF_HUB_OFFLINE=1 so Radiance never downloads weights internally.
     cmd.extend(
@@ -589,12 +594,12 @@ def build_radiance_create_cmd(
             "-v",
             f"{hub_path}:/models:ro",
             "-v",
-            f"{rad_cfg_path}:/etc/radiance/radiance.yaml:ro",
+            f"{rad_cfg_dir}:/etc/radiance:ro",
             "-v",
             f"{data_dir}:/chat-templates:ro",
             image,
             "--config",
-            "/etc/radiance/radiance.yaml",
+            rad_cfg_container_path,
         ]
     )
 

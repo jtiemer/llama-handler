@@ -264,7 +264,7 @@ def test_build_cmds_apply_memory_limit_and_vram_margin(tmp_path: Path, monkeypat
         webui_config_path=webui_json,
         runtime="podman",
     )
-    assert f"{webui_json.resolve()}:/etc/llama-handler/llama-webui.json:ro" in llama_with_webui
+    assert f"{webui_json.resolve().parent}:/etc/llama-handler:ro" in llama_with_webui
     assert "--webui-config-file" in llama_with_webui
     idx = llama_with_webui.index("--webui-config-file")
     assert llama_with_webui[idx + 1] == "/etc/llama-handler/llama-webui.json"
@@ -283,7 +283,7 @@ def test_build_cmds_apply_memory_limit_and_vram_margin(tmp_path: Path, monkeypat
     )
     assert "--no-webui" in llama_no_webui
     assert "--webui-config-file" not in llama_no_webui
-    assert f"{webui_json.resolve()}:/etc/llama-handler/llama-webui.json:ro" not in llama_no_webui
+    assert f"{webui_json.resolve().parent}:/etc/llama-handler:ro" not in llama_no_webui
 
 
 def test_probe_tcp_port_and_wait_for_port_free(monkeypatch, capsys):
@@ -446,3 +446,40 @@ def test_rewrite_create_command_toggles_run_create_and_updates_image():
         "--config",
         "/etc/radiance/radiance.yaml",
     ]
+
+
+def test_config_mounts_use_parent_directory_for_live_atomic_reload(tmp_path: Path, monkeypatch):
+    """Radiance and llama Web UI mount config parent directories so os.replace() reloads work live."""
+    monkeypatch.delenv("RADIANCE_API_KEY", raising=False)
+    gen_dir = tmp_path / "generated"
+    gen_dir.mkdir()
+    rad_cfg = gen_dir / "custom-radiance.yaml"
+    rad_cfg.write_text("server: {host: 127.0.0.1, port: 8080}\nmodels: {}\n", encoding="utf-8")
+    webui_cfg = gen_dir / "custom-webui.json"
+    webui_cfg.write_text('{"theme": "dark"}\n', encoding="utf-8")
+
+    rad_cmd = container.build_radiance_create_cmd(
+        port=8080,
+        hf_cache=tmp_path,
+        radiance_config=rad_cfg,
+        runtime="podman",
+    )
+    assert f"{gen_dir.resolve()}:/etc/radiance:ro" in rad_cmd
+    assert f"{rad_cfg.resolve()}:/etc/radiance/radiance.yaml:ro" not in rad_cmd
+    cfg_idx = rad_cmd.index("--config")
+    assert rad_cmd[cfg_idx + 1] == "/etc/radiance/custom-radiance.yaml"
+
+    llama_cmd = container.build_llama_create_cmd(
+        "llama-vulkan",
+        port=8080,
+        hf_cache=tmp_path,
+        preset_file="presets.ini",
+        models_max=1,
+        memory_margin=None,
+        extra_args=[],
+        webui_config_path=webui_cfg,
+        runtime="podman",
+    )
+    assert f"{gen_dir.resolve()}:/etc/llama-handler:ro" in llama_cmd
+    wb_idx = llama_cmd.index("--webui-config-file")
+    assert llama_cmd[wb_idx + 1] == "/etc/llama-handler/custom-webui.json"
