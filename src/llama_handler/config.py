@@ -395,8 +395,13 @@ def _merge_profile_overrides(
     return merged
 
 
-def _atomic_write_text(target: Path, content: str) -> None:
-    """Atomically write UTF-8 text to `target` via a sibling temporary file."""
+def _atomic_write_text(target: Path, content: str, *, mode: int = 0o644) -> None:
+    """Atomically write UTF-8 text to `target` via a sibling temporary file.
+
+    Applies `mode` (default `0o644`) explicitly because `NamedTemporaryFile`
+    creates files with `0o600`, which prevents non-root containers (e.g.
+    Radiance running as UID 65532) from reading bind-mounted config files.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -412,6 +417,7 @@ def _atomic_write_text(target: Path, content: str) -> None:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, target)
     except Exception:
         if tmp_path is not None:

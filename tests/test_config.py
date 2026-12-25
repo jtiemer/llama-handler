@@ -411,3 +411,59 @@ def test_llama_webui_render_and_import_persistence(tmp_path: Path):
     bad_json.write_text("[1, 2, 3]", encoding="utf-8")
     with pytest.raises(SystemExit):
         import_llama_webui_json(bad_json)
+
+
+def test_rendered_configs_are_world_readable_for_nonroot_containers(tmp_path: Path):
+    """Rendered presets.ini, radiance.yaml, and llama-webui.json must not be mode 0600."""
+    import stat
+
+    from llama_handler.config import render_llama_webui_json
+
+    hf_cache = tmp_path / "hf"
+    rad_file = hf_cache / "hub" / "models--org--rad" / "snapshots" / "abc" / "m.rad"
+    rad_file.parent.mkdir(parents=True)
+    rad_file.write_bytes(b"rad")
+    gguf_file = hf_cache / "hub" / "models--org--gguf" / "snapshots" / "def" / "m-Q4_K_M.gguf"
+    gguf_file.parent.mkdir(parents=True)
+    gguf_file.write_bytes(b"gguf")
+
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    webui_cfg = tmp_path / "generated" / "llama-webui.json"
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        f"""
+version: 1
+paths:
+  hf_cache: {hf_cache}
+  radiance_config: {rad_cfg}
+  llama_webui_config: {webui_cfg}
+llama:
+  webui:
+    theme: dark
+models:
+  m-llama:
+    engines: [llama-rocm]
+    llama:
+      hf-repo: org/gguf:Q4_K_M
+  m-rad:
+    engines: [radiance]
+    radiance:
+      id: m-rad
+      model: hf:org/rad:m.rad
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_master_config(cfg_path, hardware_override="r9700")
+    presets_path, p_wrote = render_presets_ini(cfg, force=True)
+    rad_path, r_wrote = render_radiance_yaml(cfg, force=True)
+    webui_path, w_wrote = render_llama_webui_json(cfg, force=True)
+
+    assert p_wrote is True
+    assert r_wrote is True
+    assert w_wrote is True
+    assert webui_path is not None
+
+    for rendered in (presets_path, rad_path, webui_path):
+        mode = stat.S_IMODE(rendered.stat().st_mode)
+        assert mode == 0o644, f"expected 0o644 for {rendered.name}, got {oct(mode)}"
