@@ -26,7 +26,7 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 | **P2** | **#126** Remote control over SSH | CLI & Ops | Seamless remote fleet control over SSH with saved host/credential profiles |
 | **P2** | **#125** Optional decoupled Chat UI container on `llama-paddock` | UI & Proxy | Consistent chat UI across Radiance & `llama.cpp` without browser Service Worker collisions |
 | **P2** | **#91** Container flag drift detection across upgrades | CLI & Ops | Warns when saved container flags drift from updated `llama-handler` defaults |
-| **P2** | **#73** Cross-platform dependency checker & installer (`check`/`install requirements`) | CLI & Ops | Per-command preflight checks & version-compatible installs across Linux/WSL2/macOS |
+| **P2** | **#73 / #136** Cross-platform dependency checker (`#73`) & installable host/completion setup script (`#136`) | CLI & Ops | Automates prerequisites, AUR/wheel/git-clone host tuning, and completions in one guided flow |
 | **P2** | **#82 / #83 / #84** STT/TTS runtimes, image modality awareness, and Docling HTTP runtime | Modalities | Extends `llama-handler` beyond text/VLM LLMs to speech, vision metadata, and document parsing |
 | **P2** | **#68 / #69** Image (`FLUX.2 klein 4B`) & Video+Audio (`MiniMax H3`) generation | Media Engines | Lean `sd-server` + shared open-source ROCm/AITER/ComfyUI media base |
 | **P2** | Benchmark compaction, KV prefix sharing, reports & `metrics --summary` | Benchmarks & Metrics | Keeps long runs lightweight and speeds up cross-engine analysis |
@@ -39,6 +39,7 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 - [ ] **`[P2]` Remote control over SSH (#126)**: manage remote `llama-handler` GPU hosts with saved SSH profiles as if local.
 - [ ] **`[P2]` Optional decoupled Chat UI container (#125)**: standalone chat frontend on `llama-paddock` backed by Caddy's unified `/v1` API.
 - [ ] **`[P2]` Container flag drift detection (#91)**: detect and warn when existing containers were created with outdated flags after `llama-handler` upgrades.
+- [ ] **`[P2]` Installable recommended host & completion setup script (#136)**: bundle an idempotent setup workflow into AUR `PKGBUILD`, wheels, and git clones covering completions/`lha` alias, `render`/`video` groups, `RLIMIT_MEMLOCK`, `cpufreq`, and first-run init.
 - [ ] **`[P2]` Cross-platform dependency checker & installer (#73)**: standalone `$SYSTEM`-aware dependency script and `check`/`install requirements` commands.
 
 ### Engines & New Modalities
