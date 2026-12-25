@@ -21,10 +21,10 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     networks:
-      - llm-net
+      - llama-paddock
 
 networks:
-  llm-net:
+  llama-paddock:
     external: true
 
 volumes:

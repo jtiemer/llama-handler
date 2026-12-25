@@ -219,7 +219,7 @@ def _add_create_flags(p: argparse.ArgumentParser, *, is_update: bool = False) ->
         "--network",
         default=None,
         help=(
-            "Attach container to a user-defined container network (e.g. llm-net for Caddy TLS proxy; "
+            "Attach container to a user-defined container network (e.g. llama-paddock for Caddy TLS proxy; "
             f"use 'default' to ignore models-config.yaml network){suffix}"
         ),
     )

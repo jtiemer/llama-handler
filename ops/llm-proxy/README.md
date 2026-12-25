@@ -1,10 +1,11 @@
 # Caddy TLS Reverse Proxy for `llama-handler`
 
-Provides a single TLS-terminated HTTPS entrypoint in front of `llama-handler`-managed **Radiance** (`/radiance/v1/*`) and **`llama.cpp`** (`/llamacpp/v1/*`) containers on a shared Podman network (`llm-net`).
+Provides a single TLS-terminated HTTPS entrypoint in front of `llama-handler`-managed **Radiance** (`/radiance/v1/*`) and **`llama.cpp`** (`/llamacpp/v1/*`) containers on a shared Podman network (`llama-paddock`), plus a unified active-engine endpoint (`/v1/*`) that automatically prefers Radiance over `llama.cpp`.
 
 ## Architecture & Security Properties
 
-- **Shared `llm-net` bridge network (`dns_enabled: true`)**: Caddy resolves backends strictly by container name (`radiance:8080`, `llama-rocm:8080`). Stopping either container removes its DNS record (`NXDOMAIN`), so Caddy returns an OpenAI-compatible HTTP `503 Service Unavailable` (`"code": "resource_unavailable"`, `Retry-After: 5`) in `< 100 ms` rather than hanging or misrouting to the other engine.
+- **Shared `llama-paddock` bridge network (`dns_enabled: true`)**: Caddy resolves backends strictly by container name (`radiance:8080`, `llama-rocm:8080`). Stopping either container removes its DNS record (`NXDOMAIN`), so Caddy returns an OpenAI-compatible HTTP `503 Service Unavailable` (`"code": "resource_unavailable"`, `Retry-After: 5`) in `< 100 ms` rather than hanging or misrouting to the other engine.
+- **Unified `/v1/*` active-engine route**: Routes to `radiance:8080` first (`lb_policy first`) and falls back to `llama-rocm:8080` automatically when only `llama.cpp` is running (while explicit `/radiance/v1/*` and `/llamacpp/v1/*` routes remain available).
 - **Strict loopback isolation**: Backend containers publish host ports only on `127.0.0.1:8080` (never `0.0.0.0`), so remote clients cannot bypass TLS or authentication.
 - **Fail-closed Bearer authentication**: Every proxied request requires `Authorization: Bearer $LLM_PROXY_API_KEY` (unauthenticated requests receive HTTP `401`).
 - **Admin endpoint isolation**: `/radiance/admin/*` and `/radiance/diagnostics*` are unconditionally blocked on the proxy with HTTP `403`. Use `llama-handler` locally against `http://127.0.0.1:8080` for fleet administration.
@@ -12,13 +13,13 @@ Provides a single TLS-terminated HTTPS entrypoint in front of `llama-handler`-ma
 
 ## 1. One-Time Host Setup (Rootless Podman Quadlet)
 
-1. **Create `llm-net` and audit loopback isolation:**
+1. **Create `llama-paddock` and audit loopback isolation:**
    ```bash
    ./ops/llm-proxy/setup-network.sh
    ```
 
-2. **Configure `llama-handler` to attach backend containers to `llm-net`:**
-   Add `network: llm-net` at the top level of `~/.config/llama-handler/models-config.yaml` (or pass `--network llm-net` / `LLAMA_HANDLER_NETWORK=llm-net`).
+2. **Configure `llama-handler` to attach backend containers to `llama-paddock`:**
+   Add `network: llama-paddock` at the top level of `~/.config/llama-handler/models-config.yaml` (or pass `--network llama-paddock` / `LLAMA_HANDLER_NETWORK=llama-paddock`).
 
 3. **Create runtime Caddy config & secrets (`0600`, never committed to git):**
    ```bash
@@ -80,8 +81,9 @@ Then set `PROXY_HTTPS_PORT=443` in `~/.config/llama-handler/proxy.env`, update `
    - **Node / Bun / Python (no sudo)**:
      Set `NODE_EXTRA_CA_CERTS=/path/to/caddy-root.crt` and `SSL_CERT_FILE=/path/to/ca-bundle.pem` (combined system + Caddy CA bundle).
 3. **OpenAI-compatible client endpoints**:
-   - **Radiance**: `https://<PROXY_REMOTE_HOST>:8443/radiance/v1`
-   - **`llama.cpp`**: `https://<PROXY_REMOTE_HOST>:8443/llamacpp/v1`
+   - **Unified (prefers Radiance, falls back to `llama.cpp`)**: `https://<PROXY_REMOTE_HOST>:8443/v1`
+   - **Radiance (explicit)**: `https://<PROXY_REMOTE_HOST>:8443/radiance/v1`
+   - **`llama.cpp` (explicit)**: `https://<PROXY_REMOTE_HOST>:8443/llamacpp/v1`
    - **Header**: `Authorization: Bearer <LLM_PROXY_API_KEY>`
 
 ## 4. Rotating API Keys

@@ -145,7 +145,16 @@ else
 fi
 echo ""
 
-# 1. Radiance over localhost (TLS verified)
+# 1. Unified active-engine endpoint (/v1/models) when any backend is running
+if is_running "radiance" || is_running "llama-rocm"; then
+    if do_request "${BASE_LOCAL}/v1/models" auth && [[ "$REQ_CODE" == "200" ]] && [[ "$REQ_BODY" == *'"data"'* ]]; then
+        pass "GET ${BASE_LOCAL}/v1/models (unified active engine) -> 200 JSON (${REQ_MS}ms)"
+    else
+        fail "GET ${BASE_LOCAL}/v1/models -> expected 200 JSON, got HTTP ${REQ_CODE} (${REQ_BODY:0:200})"
+    fi
+fi
+
+# 2. Radiance over localhost (TLS verified)
 if is_running "radiance"; then
     if do_request "${BASE_LOCAL}/radiance/v1/models" auth && [[ "$REQ_CODE" == "200" ]] && [[ "$REQ_BODY" == *'"object":"list"'* ]]; then
         pass "GET ${BASE_LOCAL}/radiance/v1/models -> 200 JSON (${REQ_MS}ms)"

@@ -506,7 +506,7 @@ def build_radiance_create_cmd(
     By default uses `--network host` so Radiance's loopback operator check works
     seamlessly without NAT masking the peer address, while binding `127.0.0.1`
     (or `0.0.0.0` with `--lan`). When a user-defined bridge `network` (e.g.
-    `llm-net` for a Caddy TLS reverse proxy) is specified, Radiance attaches to
+    `llama-paddock` for a Caddy TLS reverse proxy) is specified, Radiance attaches to
     that network and publishes its host port strictly on `127.0.0.1` unless
     `--lan` is passed.
     """

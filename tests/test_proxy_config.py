@@ -14,7 +14,9 @@ def test_caddyfile_routes_auth_and_fail_fast_503():
     assert caddyfile.is_file()
     text = caddyfile.read_text(encoding="utf-8")
 
-    # Core routing, streaming, auth, admin block, and 503 OpenAI error shape
+    # Core routing, streaming, auth, admin block, unified /v1/*, and 503 OpenAI error shape
+    assert "handle /v1/*" in text
+    assert "lb_policy first" in text
     assert "handle_path /radiance/*" in text
     assert "handle_path /llamacpp/*" in text
     assert "flush_interval -1" in text
@@ -36,8 +38,8 @@ def test_compose_yaml_pins_caddy_version_and_volumes():
 
     svc = doc["services"]["caddy-llm"]
     assert "2.11.9-alpine" in svc["image"]
-    assert "llm-net" in svc["networks"]
-    assert doc["networks"]["llm-net"]["external"] is True
+    assert "llama-paddock" in svc["networks"]
+    assert doc["networks"]["llama-paddock"]["external"] is True
     assert "caddy_data" in doc["volumes"]
     assert "caddy_config" in doc["volumes"]
     assert any("/etc/caddy/Caddyfile:ro" in v for v in svc["volumes"])
@@ -70,7 +72,7 @@ def test_quadlet_unit_and_runbook_exist():
 
     q_text = quadlet.read_text(encoding="utf-8")
     assert "Image=docker.io/library/caddy:2.11.9-alpine" in q_text
-    assert "Network=llm-net" in q_text
+    assert "Network=llama-paddock" in q_text
     assert "Volume=caddy_data:/data" in q_text
     assert "Volume=caddy_config:/config" in q_text
     assert "WantedBy=default.target" in q_text

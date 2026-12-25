@@ -97,7 +97,7 @@ ENV_VARS: list[tuple[str, str, str]] = [
     (
         "LLAMA_HANDLER_NETWORK",
         DEFAULT_NETWORK or "<unset>",
-        "optional shared container network (e.g. llm-net for Caddy proxy)",
+        "optional shared container network (e.g. llama-paddock for Caddy proxy)",
     ),
     ("RADIANCE_IMAGE", DEFAULT_RADIANCE_IMAGE, "Radiance container image"),
     ("RADIANCE_API_KEY", "<unset>", "optional Radiance API key (required with --lan unless overridden)"),

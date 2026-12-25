@@ -486,7 +486,7 @@ def test_config_mounts_use_parent_directory_for_live_atomic_reload(tmp_path: Pat
 
 
 def test_shared_bridge_network_keeps_loopback_isolation(tmp_path: Path, monkeypatch, capsys):
-    """Bridge network (`llm-net`) attaches both engines while keeping host binds on 127.0.0.1."""
+    """Bridge network (`llama-paddock`) attaches both engines while keeping host binds on 127.0.0.1."""
     monkeypatch.delenv("RADIANCE_API_KEY", raising=False)
     monkeypatch.delenv("LLAMA_HANDLER_NETWORK", raising=False)
     gen_dir = tmp_path / "generated"
@@ -503,10 +503,10 @@ def test_shared_bridge_network_keeps_loopback_isolation(tmp_path: Path, monkeypa
         memory_margin=None,
         extra_args=[],
         runtime="podman",
-        network="llm-net",
+        network="llama-paddock",
     )
     net_idx = llama_cmd.index("--network")
-    assert llama_cmd[net_idx + 1] == "llm-net"
+    assert llama_cmd[net_idx + 1] == "llama-paddock"
     assert "127.0.0.1:8080:8080" in llama_cmd
     assert "8080:8080" not in llama_cmd
 
@@ -515,10 +515,10 @@ def test_shared_bridge_network_keeps_loopback_isolation(tmp_path: Path, monkeypa
         hf_cache=tmp_path,
         radiance_config=rad_cfg,
         runtime="podman",
-        network="llm-net",
+        network="llama-paddock",
     )
     rnet_idx = rad_cmd.index("--network")
-    assert rad_cmd[rnet_idx + 1] == "llm-net"
+    assert rad_cmd[rnet_idx + 1] == "llama-paddock"
     assert "127.0.0.1:8080:8080" in rad_cmd
     assert "8080:8080" not in rad_cmd
     assert "RADIANCE_API_KEY" in capsys.readouterr().err
@@ -530,13 +530,13 @@ def test_get_container_network_precedence_and_radiance_host(tmp_path: Path, monk
 
     cfg_path = tmp_path / "models-config.yaml"
     cfg_path.write_text(
-        "version: 1\nnetwork: llm-net\nhardware:\n  profile: r9700\nmodels: {}\n",
+        "version: 1\nnetwork: llama-paddock\nhardware:\n  profile: r9700\nmodels: {}\n",
         encoding="utf-8",
     )
     monkeypatch.delenv("LLAMA_HANDLER_NETWORK", raising=False)
     cfg = load_master_config(cfg_path, hf_cache_override=str(tmp_path))
 
-    assert get_container_network(cfg) == "llm-net"
+    assert get_container_network(cfg) == "llama-paddock"
     assert get_container_network(cfg, "default") is None
     assert get_container_network(cfg, "custom-net") == "custom-net"
 
@@ -547,5 +547,5 @@ def test_get_container_network_precedence_and_radiance_host(tmp_path: Path, monk
     doc_host = build_radiance_doc(cfg, port=8080, lan=False, container_network=None)
     assert doc_host["server"]["host"] == "127.0.0.1"
 
-    doc_bridge = build_radiance_doc(cfg, port=8080, lan=False, container_network="llm-net")
+    doc_bridge = build_radiance_doc(cfg, port=8080, lan=False, container_network="llama-paddock")
     assert doc_bridge["server"]["host"] == "0.0.0.0"  # noqa: S104 - isolated container namespace
