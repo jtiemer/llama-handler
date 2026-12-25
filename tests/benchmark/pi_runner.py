@@ -24,7 +24,7 @@ import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -292,8 +292,8 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def find_session_for_run(session_dir: Path, *, run_name: str, workdir: Path) -> Path | None:
@@ -416,7 +416,7 @@ def repair_session_file(session_path: Path) -> dict[str, Any]:
             if isinstance(obj.get("id"), str):
                 parent_id = obj["id"]
                 break
-        now_dt = datetime.now(timezone.utc)
+        now_dt = datetime.now(UTC)
         now_iso = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
         now_ms = int(now_dt.timestamp() * 1000)
         for tcid, tname in dangling_calls:

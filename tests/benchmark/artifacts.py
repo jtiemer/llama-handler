@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,14 +43,14 @@ def _format_ts(raw: Any, fallback: str) -> str:
     """Format an epoch-ms / ISO timestamp to compact UTC `YYYYMMDDTHHMMSSZ`."""
     if isinstance(raw, (int, float)) and raw > 0:
         secs = raw / 1000.0 if raw > 1e11 else float(raw)
-        return datetime.fromtimestamp(secs, tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        return datetime.fromtimestamp(secs, tz=UTC).strftime("%Y%m%dT%H%M%SZ")
     if isinstance(raw, str) and raw.strip():
         s = raw.strip()
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                dt = dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
         except ValueError:
             pass
     return fallback
@@ -169,7 +169,7 @@ def _iter_subagent_tool_events(transcript: Path) -> list[tuple[str, dict[str, An
         return []
     events: list[tuple[str, dict[str, Any], str]] = []
     seen_call_ids: set[str] = set()
-    fallback_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    fallback_ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
     with transcript.open(encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:

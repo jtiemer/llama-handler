@@ -9,7 +9,7 @@ arch=('any')
 url="https://github.com/jtiemer/llama-handler"
 license=('GPL-3.0-or-later')
 depends=(
-  'python>=3.10'
+  'python>=3.12'
   'python-yaml'
   'python-jinja'
   'podman'

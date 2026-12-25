@@ -11,7 +11,7 @@ For the supported OS/runtime matrix, AMD GPU hardware profiles, and security pro
 
 | Component | Requirement | Notes / Install |
 | :--- | :--- | :--- |
-| **Python** | Python `>= 3.10` (`PyYAML`, `Jinja2` installed automatically) | Core runtime dependency |
+| **Python** | Python `>= 3.12` (`PyYAML`, `Jinja2` installed automatically) | Core runtime dependency |
 | **Container runtime** | **`podman`** (preferred, rootless or rootful) or **`docker`** | `pacman -S podman` / distro package manager |
 | **`uv`** *(recommended for wheel/git installs)* | [`uv`](https://docs.astral.sh/uv/) | Not required when installing via Arch AUR |
 | **AMD GPU drivers** | Kernel `amdgpu` + `/dev/kfd` & `/dev/dri` (ROCm) or Mesa RADV `/dev/dri` (Vulkan) | Required for GPU acceleration (`--gpu cpu` needs neither) |

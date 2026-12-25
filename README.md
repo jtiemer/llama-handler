@@ -34,7 +34,7 @@ Hugging Face downloads, and Parquet performance metrics.
 
 ## Install
 
-Requires Python 3.10+, `podman` (preferred) or `docker`, and [`uv`](https://docs.astral.sh/uv/) (or Arch Linux AUR
+Requires Python 3.12+, `podman` (preferred) or `docker`, and [`uv`](https://docs.astral.sh/uv/) (or Arch Linux AUR
 [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)).
 
 ```sh

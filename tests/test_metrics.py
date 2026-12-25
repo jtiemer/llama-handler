@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -313,13 +313,13 @@ def _sample_cpu() -> CpuInfo:
 
 def test_parse_rfc3339_and_split_torn_line() -> None:
     dt = parse_rfc3339_utc("2026-12-13T16:08:35.034723999+01:00")
-    assert dt == datetime(2026, 12, 13, 15, 8, 35, 34723, tzinfo=timezone.utc)
-    assert parse_rfc3339_utc("2026-12-13T15:08:35Z") == datetime(2026, 12, 13, 15, 8, 35, tzinfo=timezone.utc)
+    assert dt == datetime(2026, 12, 13, 15, 8, 35, 34723, tzinfo=UTC)
+    assert parse_rfc3339_utc("2026-12-13T15:08:35Z") == datetime(2026, 12, 13, 15, 8, 35, tzinfo=UTC)
 
     ts, body = split_timestamped_line(
         "202026-12-13T13:53:26.310069000+01:00 9788.32.559.941 E srv operator(): err"
     )
-    assert ts == datetime(2026, 12, 13, 12, 53, 26, 310069, tzinfo=timezone.utc)
+    assert ts == datetime(2026, 12, 13, 12, 53, 26, 310069, tzinfo=UTC)
     assert body.startswith("9788.32.559.941 E srv")
 
 
@@ -408,7 +408,7 @@ def test_redact_command_and_config_snapshot(tmp_path: Path) -> None:
 
 
 def test_parse_llama_logs_requests_parallel_and_errors() -> None:
-    now = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 13, 18, 0, 0, tzinfo=UTC)
     records, worker_args = parse_llama_logs(
         LLAMA_SAMPLE_LOGS,
         meta=_sample_meta("llama-vulkan"),
@@ -470,7 +470,7 @@ def test_parse_llama_logs_requests_parallel_and_errors() -> None:
 
 
 def test_parse_radiance_logs_requests_parallel_and_errors() -> None:
-    now = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 13, 18, 0, 0, tzinfo=UTC)
     rad_doc = {
         "defaults": {"kv-cache-dtype": "i8"},
         "models": {
@@ -554,7 +554,7 @@ def test_detect_cpu_info_mocked(tmp_path: Path) -> None:
 
 
 def test_filename_helpers_and_incremental_filter() -> None:
-    now = datetime(2026, 12, 13, 18, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 13, 18, 30, 0, tzinfo=UTC)
     inc = make_output_filename(now, full=False)
     full = make_output_filename(now, full=True)
     assert inc == "inference_metrics_20261213T183000Z.parquet"
@@ -562,9 +562,9 @@ def test_filename_helpers_and_incremental_filter() -> None:
     assert is_full_dump_file(Path(inc)) is False
     assert is_full_dump_file(Path(full)) is True
 
-    t1 = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
-    t2 = datetime(2026, 12, 13, 18, 10, 0, tzinfo=timezone.utc)
-    t_future = datetime(2026, 12, 13, 18, 31, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 13, 18, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 13, 18, 10, 0, tzinfo=UTC)
+    t_future = datetime(2026, 12, 13, 18, 31, 0, tzinfo=UTC)
     recs = [
         MetricRecord(
             record_type="request", request_id="a", collected_at_utc=now, stopped_at_utc=t1, container_id="c1"
@@ -679,7 +679,7 @@ def test_collect_metrics_consolidated_incremental_and_full_dump(tmp_path: Path) 
     def fake_logs(name: str, *, runtime: str | None = None) -> list[str]:
         return logs_by_container[name]
 
-    t_run1 = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+    t_run1 = datetime(2026, 12, 13, 18, 0, 0, tzinfo=UTC)
     with (
         patch("llama_handler.metrics.get_runtime", return_value="podman"),
         patch("llama_handler.metrics.container_info", side_effect=fake_info),
@@ -706,13 +706,13 @@ def test_collect_metrics_consolidated_incremental_and_full_dump(tmp_path: Path) 
         assert set(embedded.keys()) == set(tbl1.column("config_hash").to_pylist())
 
         # 2. Second incremental run with no new logs writes nothing
-        t_run2 = datetime(2026, 12, 13, 18, 5, 0, tzinfo=timezone.utc)
+        t_run2 = datetime(2026, 12, 13, 18, 5, 0, tzinfo=UTC)
         res2 = collect_metrics(metrics_dir=tmp_path, now_utc=t_run2)
         assert res2.output_path is None
         assert res2.total_rows == 0
 
         # 3. A --full dump captures everything into *_full_* filename
-        t_full = datetime(2026, 12, 13, 18, 6, 0, tzinfo=timezone.utc)
+        t_full = datetime(2026, 12, 13, 18, 6, 0, tzinfo=UTC)
         res_full = collect_metrics(metrics_dir=tmp_path, full=True, now_utc=t_full)
         assert res_full.output_path is not None
         assert res_full.output_path.name == "inference_metrics_full_20261213T180600Z.parquet"
@@ -733,7 +733,7 @@ def test_collect_metrics_consolidated_incremental_and_full_dump(tmp_path: Path) 
                 ),
             ]
         )
-        t_run3 = datetime(2026, 12, 13, 18, 10, 0, tzinfo=timezone.utc)
+        t_run3 = datetime(2026, 12, 13, 18, 10, 0, tzinfo=UTC)
         res3 = collect_metrics(metrics_dir=tmp_path, now_utc=t_run3)
         assert res3.output_path is not None
         assert res3.total_rows == 1
@@ -746,15 +746,15 @@ def test_collect_metrics_consolidated_incremental_and_full_dump(tmp_path: Path) 
         for p in tmp_path.glob("*.parquet"):
             if not is_full_dump_file(p):
                 p.unlink()
-        t_run4 = datetime(2026, 12, 13, 18, 15, 0, tzinfo=timezone.utc)
+        t_run4 = datetime(2026, 12, 13, 18, 15, 0, tzinfo=UTC)
         res4 = collect_metrics(metrics_dir=tmp_path, now_utc=t_run4)
         assert res4.output_path is not None
         assert res4.total_rows == 11  # all 10 original + chatcmpl-ddd
 
 
 def test_overlaps_touching_endpoints_and_three_way_concurrency() -> None:
-    now = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
-    t = lambda s: datetime(2026, 12, 13, 18, 0, s, tzinfo=timezone.utc)  # noqa: E731
+    now = datetime(2026, 12, 13, 18, 0, 0, tzinfo=UTC)
+    t = lambda s: datetime(2026, 12, 13, 18, 0, s, tzinfo=UTC)  # noqa: E731
 
     # Back-to-back touching endpoints [0..5] and [5..10] MUST NOT count as parallel
     back_to_back = [
@@ -808,7 +808,7 @@ def test_overlaps_touching_endpoints_and_three_way_concurrency() -> None:
 def test_radiance_completions_spec_off_and_corrupt_parquet_resilience(tmp_path: Path, capsys) -> None:
     from llama_handler.metrics import scan_existing_watermarks
 
-    now = datetime(2026, 12, 13, 19, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 13, 19, 0, 0, tzinfo=UTC)
     logs = [
         "2026-12-13T18:00:00.000000000+01:00 I model plain-m: loading on card(s) 0",
         "2026-12-13T18:00:01.000000000+01:00 I speculation: off -- this container carries no draft head",

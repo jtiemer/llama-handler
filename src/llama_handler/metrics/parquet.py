@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -170,11 +170,7 @@ def scan_existing_watermarks(metrics_dir: Path) -> tuple[dict[str, datetime], se
             if rid:
                 seen_keys.add((cid_s, str(rid)))
             if isinstance(stop_dt, datetime):
-                stop_utc = (
-                    stop_dt.replace(tzinfo=timezone.utc)
-                    if stop_dt.tzinfo is None
-                    else stop_dt.astimezone(timezone.utc)
-                )
+                stop_utc = stop_dt.replace(tzinfo=UTC) if stop_dt.tzinfo is None else stop_dt.astimezone(UTC)
                 prev = watermarks.get(cid_s)
                 if prev is None or stop_utc > prev:
                     watermarks[cid_s] = stop_utc
@@ -208,7 +204,7 @@ def filter_incremental_records(
 
 
 def make_output_filename(collected_at_utc: datetime, *, full: bool = False) -> str:
-    stamp = collected_at_utc.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = collected_at_utc.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     if full:
         return f"inference_metrics_full_{stamp}.parquet"
     return f"inference_metrics_{stamp}.parquet"
