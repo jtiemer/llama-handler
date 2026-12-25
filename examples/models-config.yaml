@@ -33,6 +33,10 @@ hardware:
   # Maximum system RAM to allow LLM containers to use (MiB; default: 32768 = 32 GiB; null/0 = unlimited).
   # Maps to container `--memory` and Radiance `memory.host-mib`.
   max_llm_ram_mib: 32768
+  # Automatically switch host CPU governor/EPP to `performance` while a container is running
+  # and restore the previous setting when stopped: `auto` (default, silent no-op if unprivileged),
+  # `on` (warn with setup hint if unprivileged), or `off` (disabled).
+  cpu_performance_mode: auto
 
 paths:
   # Host Hugging Face cache directory (mounted into containers)

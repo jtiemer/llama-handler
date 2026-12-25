@@ -19,13 +19,14 @@ from llama_handler.container import (
     image_name_from_info,
     preflight_port_and_engine,
 )
+from llama_handler.cpu_power import read_saved_cpu_power_state
 from llama_handler.engines import (
     check_engine_busy,
     engine_webui_url,
     fetch_models_raw,
     normalize_models,
 )
-from llama_handler.hardware import detect_hardware, profile_as_dict
+from llama_handler.hardware import cpu_info_as_dict, detect_cpu_info, detect_hardware, profile_as_dict
 from llama_handler.hf import list_active_downloads
 from llama_handler.http_client import api_url
 from llama_handler.version import format_version, get_version_info
@@ -147,8 +148,14 @@ def cmd_hardware(args: argparse.Namespace) -> None:
         except ValueError as exc:
             die(str(exc))
 
+    cpu = detect_cpu_info()
+    saved_cpu_power = read_saved_cpu_power_state()
+
     if args.json:
-        print(json.dumps(profile_as_dict(hw), indent=2))
+        payload = profile_as_dict(hw)
+        payload["cpu"] = cpu_info_as_dict(cpu)
+        payload["cpu_power_managed"] = saved_cpu_power
+        print(json.dumps(payload, indent=2))
         return
 
     print(f"Hardware profile: {hw.name}")
@@ -159,6 +166,18 @@ def cmd_hardware(args: argparse.Namespace) -> None:
         print(f"  VRAM detected:    {hw.vram_mib} MiB ({hw.vram_mib / 1024:.1f} GiB)")
     if hw.ram_mib is not None:
         print(f"  System RAM:       {hw.ram_mib} MiB ({hw.ram_mib / 1024:.1f} GiB)")
+    if cpu.governor or cpu.epp:
+        cpu_scale = ", ".join(
+            p
+            for p in (f"governor={cpu.governor}" if cpu.governor else "", f"epp={cpu.epp}" if cpu.epp else "")
+            if p
+        )
+        managed = (
+            f"  [managed via {saved_cpu_power['backend']}; will restore '{saved_cpu_power['previous']}']"
+            if saved_cpu_power and saved_cpu_power.get("previous")
+            else ""
+        )
+        print(f"  CPU scaling:      {cpu_scale}{managed}")
     print(f"  Default parallel: {hw.default_parallel}")
     print(f"  Radiance headroom:{hw.radiance_gpu_headroom_mib} MiB  (placement: {hw.radiance_placement})")
     if hw.llama_extra_env:
