@@ -1,0 +1,43 @@
+"""Static validation tests for ops/llm-proxy Caddy TLS reverse proxy assets."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+PROXY_DIR = Path(__file__).resolve().parents[1] / "ops" / "llm-proxy"
+
+
+def test_caddyfile_routes_auth_and_fail_fast_503():
+    caddyfile = PROXY_DIR / "Caddyfile"
+    assert caddyfile.is_file()
+    text = caddyfile.read_text(encoding="utf-8")
+
+    # Core routing, streaming, auth, admin block, and 503 OpenAI error shape
+    assert "handle_path /radiance/*" in text
+    assert "handle_path /llamacpp/*" in text
+    assert "flush_interval -1" in text
+    assert "dial_timeout 2s" in text
+    assert "response_header_timeout 360s" in text
+    assert "read_timeout 360s" in text
+    assert "LLM_PROXY_API_KEY" in text
+    assert "/radiance/admin/*" in text
+    assert "/radiance/diagnostics*" in text or "/radiance/diagnostics/*" in text
+    assert "resource_unavailable" in text
+    assert "Retry-After 5" in text
+    assert "502, 503, 504" in text
+
+
+def test_compose_yaml_pins_caddy_version_and_volumes():
+    compose_path = PROXY_DIR / "compose.yaml"
+    assert compose_path.is_file()
+    doc = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+
+    svc = doc["services"]["caddy-llm"]
+    assert "2.11.9-alpine" in svc["image"]
+    assert "llm-net" in svc["networks"]
+    assert doc["networks"]["llm-net"]["external"] is True
+    assert "caddy_data" in doc["volumes"]
+    assert "caddy_config" in doc["volumes"]
+    assert any("/etc/caddy/Caddyfile:ro" in v for v in svc["volumes"])

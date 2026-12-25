@@ -1,0 +1,32 @@
+# =============================================================================
+# Podman Compose definition for the llama-handler Caddy TLS Reverse Proxy
+#
+# Prerequisites:
+#   1. ./setup-network.sh
+#   2. cp proxy.env.example proxy.env && chmod 600 proxy.env   (edit secrets)
+#   3. podman compose --env-file proxy.env up -d
+# =============================================================================
+
+services:
+  caddy-llm:
+    image: docker.io/library/caddy:${CADDY_VERSION:-2.11.9-alpine}
+    container_name: caddy-llm
+    restart: unless-stopped
+    env_file:
+      - ./proxy.env
+    ports:
+      - "${PROXY_HTTPS_PORT:-8443}:${PROXY_HTTPS_PORT:-8443}/tcp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - llm-net
+
+networks:
+  llm-net:
+    external: true
+
+volumes:
+  caddy_data:
+  caddy_config:
