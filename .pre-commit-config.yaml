@@ -1,7 +1,7 @@
 ci:
   autofix_prs: true
   autoupdate_schedule: weekly
-  skip: [ty-check]
+  skip: [ty-check, local-trivy-fs]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -52,4 +52,10 @@ repos:
         language: system
         entry: uv run ty check src
         types: [python]
+        pass_filenames: false
+      - id: local-trivy-fs
+        name: Run Trivy Vulnerability & Misconfig Scan
+        entry: trivy fs --scanners vuln,misconfig --exit-code 1 --severity CRITICAL,HIGH .
+        language: system
+        stages: [manual]
         pass_filenames: false
