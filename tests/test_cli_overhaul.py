@@ -527,6 +527,10 @@ def test_help_and_version_subcommands_and_bare_invocation(capsys):
     comp_help = capsys.readouterr().out
     assert "install" in comp_help and "bash" in comp_help
 
+    cli.main(["reverse-proxy"])
+    rp_help = capsys.readouterr().out
+    assert "init" in rp_help and "export-ca" in rp_help and "verify" in rp_help
+
     # `llama-handler help use` and nested `llama-handler help config render`
     cli.main(["help", "use"])
     out_use = capsys.readouterr().out
@@ -625,4 +629,15 @@ def test_completion_stays_in_sync_with_parser_commands_and_flags():
         sub_only = parser_flags - global_set
         assert sub_only == set(completion.CONFIG_ACTION_FLAGS[action_name]), (
             f"completion flag drift for 'config {action_name}'"
+        )
+
+    # Nested `reverse-proxy <action>` flags stay in sync too
+    rp_parser = sub._name_parser_map["reverse-proxy"]
+    rp_sub = next(a for a in rp_parser._actions if isinstance(a, argparse._SubParsersAction))
+    for action_name, sp in rp_sub._name_parser_map.items():
+        assert action_name in completion.REVERSE_PROXY_ACTION_FLAGS
+        parser_flags = {s for a in sp._actions for s in a.option_strings if s not in {"-h", "--help"}}
+        sub_only = parser_flags - global_set
+        assert sub_only == set(completion.REVERSE_PROXY_ACTION_FLAGS[action_name]), (
+            f"completion flag drift for 'reverse-proxy {action_name}'"
         )

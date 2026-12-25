@@ -41,6 +41,7 @@ TOP_LEVEL_COMMANDS: tuple[str, ...] = (
     "capabilities",
     "metrics",
     "config",
+    "reverse-proxy",
     "completion",
     "help",
     "version",
@@ -94,6 +95,13 @@ SUBCOMMAND_VALUE_FLAGS: frozenset[str] = frozenset(
         "--max-llm-ram-gb",
         "--engine",
         "--shell",
+        "--remote-host",
+        "--https-port",
+        "--tls-mode",
+        "--caddyfile",
+        "--env-file",
+        "--cacert",
+        "--test-recovery",
     }
 )
 
@@ -154,6 +162,7 @@ SUBCOMMAND_FLAGS: dict[str, tuple[str, ...]] = {
     "reload": ("--no-wait", "--timeout", "--force-render"),
     "parallel": (),
     "config": (),
+    "reverse-proxy": (),
     "completion": ("--shell", "--rc"),
     "help": (),
     "version": ("--json",),
@@ -166,6 +175,17 @@ CONFIG_ACTION_FLAGS: dict[str, tuple[str, ...]] = {
     "import-webui": (),
     "scan": ("--json",),
     "show": ("--json",),
+}
+
+REVERSE_PROXY_ACTION_FLAGS: dict[str, tuple[str, ...]] = {
+    "init": ("--remote-host", "--https-port", "--tls-mode", "--network", "--force", "--no-quadlet"),
+    "start": ("--network",),
+    "stop": (),
+    "restart": ("--network",),
+    "status": ("--json",),
+    "export-ca": ("--out",),
+    "validate": ("--caddyfile",),
+    "verify": ("--env-file", "--cacert", "--test-recovery", "--json"),
 }
 
 _ENGINE_FIRST_COMMANDS: frozenset[str] = frozenset(
@@ -314,6 +334,10 @@ def complete_words(
         return _filter(["all", "llama", "radiance"])
     if prev == "--shell":
         return _filter(["auto", "bash", "zsh", "fish"])
+    if prev == "--test-recovery":
+        return _filter(["radiance", "llama-rocm", "llama-vulkan"])
+    if prev == "--tls-mode":
+        return _filter(["internal"])
 
     positionals = _extract_positionals(words, cword)
     raw_subcmd = positionals[0] if positionals else None
@@ -323,6 +347,8 @@ def complete_words(
     if cur.startswith("-"):
         if subcmd == "config" and len(positionals) >= 2:
             sub_flags = list(CONFIG_ACTION_FLAGS.get(positionals[1], ()))
+        elif subcmd == "reverse-proxy" and len(positionals) >= 2:
+            sub_flags = list(REVERSE_PROXY_ACTION_FLAGS.get(positionals[1], ()))
         else:
             sub_flags = list(SUBCOMMAND_FLAGS.get(subcmd or "", ()))
         return _filter([*sub_flags, *GLOBAL_FLAGS])
@@ -334,6 +360,8 @@ def complete_words(
     # 4. Nested subcommands.
     if subcmd == "config" and len(positionals) == 1:
         return _filter(["init", "memory", "render", "import-webui", "scan", "show"])
+    if subcmd == "reverse-proxy" and len(positionals) == 1:
+        return _filter(list(REVERSE_PROXY_ACTION_FLAGS.keys()))
     if subcmd == "completion" and len(positionals) == 1:
         return _filter(["bash", "zsh", "fish", "install"])
     if subcmd == "models" and len(positionals) == 1:
@@ -342,6 +370,8 @@ def complete_words(
         return _filter(list(TOP_LEVEL_COMMANDS))
     if subcmd == "help" and len(positionals) == 2 and positionals[1] == "config":
         return _filter(["init", "memory", "render", "import-webui", "scan", "show"])
+    if subcmd == "help" and len(positionals) == 2 and positionals[1] == "reverse-proxy":
+        return _filter(list(REVERSE_PROXY_ACTION_FLAGS.keys()))
 
     # 5. Engine completion at positional 1.
     if subcmd in _ENGINE_FIRST_COMMANDS and len(positionals) == 1:

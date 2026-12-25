@@ -22,7 +22,7 @@ Hugging Face downloads, and Parquet performance metrics.
 | [docs/usage.md](docs/usage.md) | Complete CLI reference, global flags, env vars, `models-config.yaml` schema, and module architecture |
 | [docs/compatibility.md](docs/compatibility.md) | Supported platforms, AMD GPU profiles (`r9700`, `strix-halo`, `generic`), one-time Linux host setup, and security |
 | [docs/architecture/overview.md](docs/architecture/overview.md) | System flow diagram and Architecture Decision Records (ADR-001 through ADR-003) |
-| [ops/llm-proxy/README.md](ops/llm-proxy/README.md) | Caddy TLS reverse proxy on `llama-paddock` (Quadlet autostart, CA trust, `/v1/*` routing, verification, key rotation) |
+| [docs/reverse-proxy.md](docs/reverse-proxy.md) | Bundled Caddy TLS reverse proxy (`llama-handler reverse-proxy` on `llama-paddock`, Quadlet autostart, CA trust, `/v1/*` routing, verification) |
 | [docs/metrics.md](docs/metrics.md) | Consolidated Parquet performance metrics, config snapshots, and DuckDB analysis queries |
 | [docs/benchmark.md](docs/benchmark.md) | Opt-in `pi-agent` benchmark harness, RPC architecture, `--resume`, and windowed metrics |
 | [docs/roadmap.md](docs/roadmap.md) | Shipped milestones and prioritized upcoming roadmap |
@@ -82,7 +82,7 @@ lha --version                                # Variant A release/commit provenan
 
 All engines default to **`127.0.0.1:8080`** so client URLs stay constant when
 switching (or attach to `--network llama-paddock` behind the bundled Caddy TLS
-reverse proxy — see [ops/llm-proxy/README.md](ops/llm-proxy/README.md)).
+reverse proxy — see [docs/reverse-proxy.md](docs/reverse-proxy.md)).
 `use`/`start`/`create` inspect live in-flight requests on sibling containers
 (stop if idle; refuse with warning if busy unless `--force`), wait cleanly for
 lingering TCP `TIME_WAIT` sockets, and fail fast if a container exits during the

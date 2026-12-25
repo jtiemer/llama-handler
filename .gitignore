@@ -19,8 +19,7 @@ packaging/aur/llama-handler/
 .env
 .env.*
 !.env.example
-ops/llm-proxy/proxy.env
-ops/llm-proxy/certs/
+proxy.env
 *.key
 *.pem
 *.token

@@ -73,8 +73,12 @@ def test_ci_tools_env_security_md_and_dependabot():
     assert re.fullmatch(r"[0-9a-f]{64}", kv["TRIVY_LINUX_ARM64_SHA256"])
     assert kv["CADDY_VERSION"] == "2.11.9-alpine"
 
-    quadlet_text = (ROOT / "ops" / "llm-proxy" / "caddy-llm.container").read_text(encoding="utf-8")
+    from llama_handler.reverse_proxy import asset_text
+
+    quadlet_path = ROOT / "src" / "llama_handler" / "reverse_proxy" / "assets" / "caddy-llm.container"
+    quadlet_text = quadlet_path.read_text(encoding="utf-8")
     assert f"caddy:{kv['CADDY_VERSION']}" in quadlet_text
+    assert asset_text("caddy-llm.container") == quadlet_text
 
     sec_text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
     assert "gh attestation verify" in sec_text

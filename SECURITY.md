@@ -35,7 +35,7 @@ gh attestation verify llama_handler-*.whl \
 ## Runtime Security Hardening
 
 - **Loopback-only by default**: `llama-handler` binds inference servers strictly to `127.0.0.1` unless `--lan` is explicitly requested.
-- **Fail-closed remote access**: Radiance `--lan` requires `RADIANCE_API_KEY` (passed via `-e RADIANCE_API_KEY`, never embedded in YAML or `CreateCommand` argv) unless `--allow-keyless-lan` is explicitly passed. For LAN/VPN TLS access, use the bundled Caddy reverse proxy (`ops/llm-proxy/`, `llama-paddock` network, Bearer auth, blocked `/radiance/admin/*` and `/radiance/diagnostics*`).
+- **Fail-closed remote access**: Radiance `--lan` requires `RADIANCE_API_KEY` (passed via `-e RADIANCE_API_KEY`, never embedded in YAML or `CreateCommand` argv) unless `--allow-keyless-lan` is explicitly passed. For LAN/VPN TLS access, use the bundled Caddy reverse proxy (`llama-handler reverse-proxy`, `llama-paddock` network, Bearer auth, blocked `/radiance/admin/*` and `/radiance/diagnostics*`).
 - **Secret hygiene**: Local secrets, `.env` / `proxy.env`, generated certs, and user model configs are excluded via `.gitignore`, and `llama_handler.metrics.redact` strips sensitive flags and headers before persisting Parquet config snapshots.
 - **Offline model loading**: Containers run with `HF_HUB_OFFLINE=1` and mount Hugging Face caches and generated configs read-only (`:ro`).
 

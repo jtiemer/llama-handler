@@ -1,10 +1,10 @@
 # =============================================================================
-# Podman Compose definition for the llama-handler Caddy TLS Reverse Proxy
+# Optional Podman/Docker Compose definition for the Caddy TLS Reverse Proxy
 #
-# Prerequisites:
-#   1. ./setup-network.sh
-#   2. cp proxy.env.example proxy.env && chmod 600 proxy.env   (edit secrets)
-#   3. podman compose --env-file proxy.env up -d
+# Prefer the built-in CLI (`llama-handler reverse-proxy init && start`).
+# If running standalone via Compose:
+#   1. llama-handler reverse-proxy init --no-quadlet
+#   2. podman compose --env-file ~/.config/llama-handler/proxy.env up -d
 # =============================================================================
 
 services:
