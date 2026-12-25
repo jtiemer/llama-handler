@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -573,14 +574,79 @@ def install_completion(
     return eff_shell, dest, hint
 
 
+def find_path_alias_collision(
+    alias: str = "lha",
+    *,
+    path_env: str | None = None,
+    executable: str | None = None,
+    argv0: str | None = None,
+) -> Path | None:
+    """Return an external `$PATH` executable colliding with `alias`, or `None` if clear.
+
+    Uses `Path(executable).parent.resolve()` (without following a symlinked Python
+    binary such as `.venv/bin/python -> /usr/bin/python3`) and skips `argv0` itself
+    to avoid false positives inside virtual environments.
+    """
+    raw_path = os.environ.get("PATH", "") if path_env is None else path_env
+    if not raw_path:
+        return None
+
+    own_bin: Path | None = None
+    eff_exe = executable if executable is not None else sys.executable
+    if eff_exe:
+        own_bin = Path(eff_exe).parent.resolve()
+
+    self_resolved: Path | None = None
+    eff_argv0 = argv0 if argv0 is not None else (sys.argv[0] if sys.argv else "")
+    if eff_argv0:
+        try:
+            self_resolved = Path(eff_argv0).resolve()
+        except OSError:
+            self_resolved = None
+
+    for entry in raw_path.split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            dir_path = Path(entry).resolve()
+        except OSError:
+            continue
+        if own_bin is not None and dir_path == own_bin:
+            continue
+        candidate = dir_path / alias
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        try:
+            cand_resolved = candidate.resolve()
+        except OSError:
+            cand_resolved = candidate
+        if self_resolved is not None and cand_resolved == self_resolved:
+            continue
+        return candidate
+    return None
+
+
 def cmd_completion(args: argparse.Namespace) -> None:
-    action = args.completion_action
+    action = getattr(args, "completion_action", None)
+    if not action:
+        from llama_handler.cli.main import build_parser
+
+        sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        print(sub._name_parser_map["completion"].format_help(), end="")
+        return
     if action == "install":
         sh, dest, hint = install_completion(
             getattr(args, "shell", "auto"),
             update_rc=bool(getattr(args, "rc", False)),
         )
         print(f"Installed {sh} completion (with guarded `lha` alias) to: {dest}")
+        collision = find_path_alias_collision("lha")
+        if collision is not None:
+            print(
+                f"Note: existing executable '{collision}' found on $PATH; "
+                "the guarded `lha` shell alias will skip itself automatically to avoid shadowing it.",
+                file=sys.stderr,
+            )
         print(f"Activate: {hint}")
         return
     print(render_completion_script(action), end="")

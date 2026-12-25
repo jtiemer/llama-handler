@@ -18,27 +18,36 @@ from llama_handler.cli import build_parser, containers, hardware_cmd, style
 
 
 def test_format_version_release_post_release_dirty_and_fallback():
-    # Exact release (clean)
+    # Exact release (clean) -> Variant A bare `<version>`
     v_rel = version.VersionInfo(
         version="0.2.1",
         commit="964d15d",
         commits_since_tag=0,
         dirty=False,
-        date="2026-12-14",
+        date="2026-12-14T12:00:00Z",
         base_tag="v0.2.1",
+        base_tag_commit="964d15d",
     )
-    assert version.format_version(v_rel) == "llama-handler 0.2.1 (964d15d 2026-12-14)"
+    assert v_rel.is_release is True
+    assert v_rel.display_version == "0.2.1"
+    assert version.format_version(v_rel) == "llama-handler 0.2.1 (964d15d, 2026-12-14T12:00:00Z)"
 
-    # Exact release (dirty)
+    # Exact release (dirty) -> Variant A `<version>-<sha>-dirty`
     v_rel_dirty = version.VersionInfo(
         version="0.2.1",
         commit="964d15d",
         commits_since_tag=0,
         dirty=True,
-        date="2026-12-14",
+        date="2026-12-14T12:00:00Z",
         base_tag="v0.2.1",
+        base_tag_commit="964d15d",
     )
-    assert version.format_version(v_rel_dirty) == "llama-handler 0.2.1 (964d15d --dirty 2026-12-14)"
+    assert v_rel_dirty.is_release is False
+    assert v_rel_dirty.display_version == "0.2.1-964d15d-dirty"
+    assert (
+        version.format_version(v_rel_dirty)
+        == "llama-handler 0.2.1-964d15d-dirty (at v0.2.1 (964d15d), dirty, 2026-12-14T12:00:00Z)"
+    )
 
     # 1 commit past release (singular)
     v_one = version.VersionInfo(
@@ -46,32 +55,43 @@ def test_format_version_release_post_release_dirty_and_fallback():
         commit="347fdd9",
         commits_since_tag=1,
         dirty=False,
-        date="2026-12-21",
+        date="2026-12-21T03:33:00+01:00",
         base_tag="v0.2.1",
+        base_tag_commit="964d15d",
     )
-    assert version.format_version(v_one) == "llama-handler 0.2.1 (347fdd9 +1 commit 2026-12-21)"
+    assert v_one.display_version == "0.2.1-347fdd9"
+    assert (
+        version.format_version(v_one)
+        == "llama-handler 0.2.1-347fdd9 (1 commit ahead of v0.2.1 (964d15d), 2026-12-21T03:33:00+01:00)"
+    )
 
-    # 3 commits past release (plural, clean & --dirty)
+    # 3 commits past release (plural, clean & dirty)
     v_three = version.VersionInfo(
         version="0.2.1",
         commit="347fdd9",
         commits_since_tag=3,
         dirty=False,
-        date="2026-12-21",
+        date="2026-12-21T03:33:00+01:00",
         base_tag="v0.2.1",
+        base_tag_commit="964d15d",
     )
-    assert version.format_version(v_three) == "llama-handler 0.2.1 (347fdd9 +3 commits 2026-12-21)"
+    assert (
+        version.format_version(v_three)
+        == "llama-handler 0.2.1-347fdd9 (3 commits ahead of v0.2.1 (964d15d), 2026-12-21T03:33:00+01:00)"
+    )
 
     v_three_dirty = version.VersionInfo(
         version="0.2.1",
         commit="347fdd9",
         commits_since_tag=3,
         dirty=True,
-        date="2026-12-21",
+        date="2026-12-21T03:33:00+01:00",
         base_tag="v0.2.1",
+        base_tag_commit="964d15d",
     )
     assert (
-        version.format_version(v_three_dirty) == "llama-handler 0.2.1 (347fdd9 +3 commits --dirty 2026-12-21)"
+        version.format_version(v_three_dirty) == "llama-handler 0.2.1-347fdd9-dirty "
+        "(3 commits ahead of v0.2.1 (964d15d), dirty, 2026-12-21T03:33:00+01:00)"
     )
 
     # No git / no build metadata fallback
@@ -98,11 +118,14 @@ def test_get_version_info_live_git_repo_and_baked_fallback(tmp_path: Path, monke
     # Exact tag
     vi0 = version.get_version_info(repo_root=repo)
     assert vi0.version == "0.2.1"
+    assert vi0.is_release is True
+    assert vi0.display_version == "0.2.1"
     assert vi0.commits_since_tag == 0
     assert vi0.dirty is False
-    assert vi0.date == "2026-12-14"
+    assert vi0.date is not None and vi0.date.startswith("2026-12-14T12:00:00")
     assert vi0.commit is not None and len(vi0.commit) >= 7
-    assert "+0" not in version.format_version(vi0)
+    assert vi0.base_tag_commit == vi0.commit
+    assert "ahead of" not in version.format_version(vi0)
 
     # 2 commits ahead + dirty working tree
     (repo / "a.txt").write_text("v2\n", encoding="utf-8")
@@ -114,8 +137,10 @@ def test_get_version_info_live_git_repo_and_baked_fallback(tmp_path: Path, monke
     vi2 = version.get_version_info(repo_root=repo)
     assert vi2.commits_since_tag == 2
     assert vi2.dirty is True
+    assert vi2.display_version == f"0.2.1-{vi2.commit}-dirty"
     formatted = version.format_version(vi2)
-    assert f"({vi2.commit} +2 commits --dirty 2026-12-14)" in formatted
+    assert f"0.2.1-{vi2.commit}-dirty" in formatted
+    assert f"2 commits ahead of v0.2.1 ({vi0.commit}), dirty, 2026-12-14T12:00:00" in formatted
 
     # Fallback to baked _build_info when no git repo is present
     no_git = tmp_path / "no-git"
@@ -125,12 +150,16 @@ def test_get_version_info_live_git_repo_and_baked_fallback(tmp_path: Path, monke
         COMMIT="abc1234",
         COMMITS_SINCE_TAG=4,
         DIRTY=False,
-        DATE="2026-12-20",
+        DATE="2026-12-20T09:15:00Z",
         BASE_TAG="v0.2.1",
+        BASE_TAG_COMMIT="964d15d",
     )
     monkeypatch.setattr(version.importlib, "import_module", lambda name: fake_mod)
     vi_baked = version.get_version_info(repo_root=no_git)
-    assert version.format_version(vi_baked) == "llama-handler 0.2.1 (abc1234 +4 commits 2026-12-20)"
+    assert (
+        version.format_version(vi_baked)
+        == "llama-handler 0.2.1-abc1234 (4 commits ahead of v0.2.1 (964d15d), 2026-12-20T09:15:00Z)"
+    )
 
 
 def test_grouped_help_grammar_and_typo_suggestions(capsys):
@@ -489,6 +518,15 @@ def test_help_and_version_subcommands_and_bare_invocation(capsys):
     cli.main([])
     assert "Commands by role:" in capsys.readouterr().out
 
+    # Bare command-group invocations (`config`, `completion`) print group help and exit 0
+    cli.main(["config"])
+    cfg_help = capsys.readouterr().out
+    assert "init" in cfg_help and "render" in cfg_help
+
+    cli.main(["completion"])
+    comp_help = capsys.readouterr().out
+    assert "install" in comp_help and "bash" in comp_help
+
     # `llama-handler help use` and nested `llama-handler help config render`
     cli.main(["help", "use"])
     out_use = capsys.readouterr().out
@@ -510,7 +548,51 @@ def test_help_and_version_subcommands_and_bare_invocation(capsys):
 
     cli.main(["version", "--json"])
     ver_json = json.loads(capsys.readouterr().out)
-    assert "version" in ver_json and "formatted" in ver_json
+    assert "version" in ver_json and "display_version" in ver_json and "formatted" in ver_json
+
+
+def test_path_alias_collision_skips_own_venv_and_detects_external(tmp_path: Path):
+    """`$PATH` collision check uses `Path(executable).parent.resolve()` without symlink false positives."""
+    sys_bin = tmp_path / "usr_bin"
+    venv_bin = tmp_path / "venv" / "bin"
+    sys_bin.mkdir(parents=True)
+    venv_bin.mkdir(parents=True)
+
+    # Simulate `.venv/bin/python -> /usr/bin/python3`
+    real_py = sys_bin / "python3"
+    real_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    real_py.chmod(0o755)
+    venv_py = venv_bin / "python"
+    venv_py.symlink_to(real_py)
+
+    # Own `lha` inside venv_bin must NOT trigger a collision
+    own_lha = venv_bin / "lha"
+    own_lha.write_text("#!/bin/sh\n", encoding="utf-8")
+    own_lha.chmod(0o755)
+    path_env = f"{venv_bin}:{sys_bin}"
+    assert (
+        completion.find_path_alias_collision(
+            "lha", path_env=path_env, executable=str(venv_py), argv0=str(venv_bin / "llama-handler")
+        )
+        is None
+    )
+
+    # An external `lha` in sys_bin MUST be detected (not skipped even though venv_py points into sys_bin)
+    ext_lha = sys_bin / "lha"
+    ext_lha.write_text("#!/bin/sh\n", encoding="utf-8")
+    ext_lha.chmod(0o755)
+    found = completion.find_path_alias_collision(
+        "lha", path_env=path_env, executable=str(venv_py), argv0=str(venv_bin / "llama-handler")
+    )
+    assert found == ext_lha.resolve()
+
+    # Invoked directly via ext_lha as argv0 skips self
+    assert (
+        completion.find_path_alias_collision(
+            "lha", path_env=path_env, executable=str(venv_py), argv0=str(ext_lha)
+        )
+        is None
+    )
 
 
 def test_completion_stays_in_sync_with_parser_commands_and_flags():

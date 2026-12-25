@@ -84,6 +84,21 @@ jobs:
       - name: Run pytest
         run: uv run --python ${{ matrix.python-version }} pytest -v
 
+      - name: Verify Version Metadata Parity
+        if: matrix.python-version == '3.12'
+        run: |
+          uv run --python ${{ matrix.python-version }} python -c "
+          import tomllib
+          from pathlib import Path
+          import llama_handler
+
+          cz_ver = tomllib.loads(Path('.cz.toml').read_text(encoding='utf-8'))['tool']['commitizen']['version']
+          py_ver = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+          assert cz_ver == py_ver, f'.cz.toml ({cz_ver}) != pyproject.toml ({py_ver})'
+          assert llama_handler.__version__ == py_ver, f'__version__ ({llama_handler.__version__}) != pyproject.toml ({py_ver})'
+          print(f'Verified version metadata parity: {cz_ver}')
+          "
+
       - name: Verify PEP 517 build (sdist + wheel)
         if: matrix.python-version == '3.12'
         run: uv build

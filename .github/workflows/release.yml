@@ -19,8 +19,36 @@ env:
   GIT_DEFAULT_HASH: sha256
 
 jobs:
+  python-matrix:
+    name: Pre-release Python Matrix (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync locked environment & verify
+        run: |
+          uv sync --locked --python ${{ matrix.python-version }} --group dev
+          uv run --python ${{ matrix.python-version }} ruff check src tests
+          uv run --python ${{ matrix.python-version }} ty check src
+          uv run --python ${{ matrix.python-version }} pytest -v
+
   build-python:
     name: Build Python wheel & source tarball
+    needs: [python-matrix]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -69,6 +97,7 @@ jobs:
 
   build-arch:
     name: Build Arch Linux package (.pkg.tar.zst)
+    needs: [python-matrix]
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
