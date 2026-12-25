@@ -147,6 +147,33 @@ class MasterConfig:
         default_factory=lambda: Path(DEFAULT_LLAMA_WEBUI_CONFIG_PATH).expanduser().resolve()
     )
     memory_reserves: MemoryReserves = field(default_factory=MemoryReserves)
+    cpu_performance_mode: str = "auto"
+
+
+def parse_cpu_performance_mode(raw: dict[str, Any]) -> str:
+    """Parse `hardware.cpu_performance_mode` (`auto` | `on` | `off` or boolean)."""
+    hw_sec = raw.get("hardware")
+    if not isinstance(hw_sec, dict) or "cpu_performance_mode" not in hw_sec:
+        return "auto"
+    val = hw_sec["cpu_performance_mode"]
+    if val is None:
+        return "auto"
+    if isinstance(val, bool):
+        return "on" if val else "off"
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in {"auto", "on", "off"}:
+            return low
+        if low in {"true", "yes", "1"}:
+            return "on"
+        if low in {"false", "no", "0"}:
+            return "off"
+    die(f"invalid hardware.cpu_performance_mode: {val!r} (expected: auto, on, off, true, or false)")
+
+
+def get_cpu_performance_mode(cfg: MasterConfig | None) -> str:
+    """Return normalized CPU performance mode (`auto` | `on` | `off`)."""
+    return cfg.cpu_performance_mode if cfg is not None else "auto"
 
 
 def has_memory_reserves_configured(raw: dict[str, Any]) -> bool:
@@ -395,6 +422,7 @@ def load_master_config(
     llama_webui_config_path = Path(webui_cfg_raw).expanduser().resolve()
 
     reserves = parse_memory_reserves(raw)
+    cpu_perf_mode = parse_cpu_performance_mode(raw)
 
     return MasterConfig(
         path=path,
@@ -406,6 +434,7 @@ def load_master_config(
         radiance_config_path=radiance_config_path,
         llama_webui_config_path=llama_webui_config_path,
         memory_reserves=reserves,
+        cpu_performance_mode=cpu_perf_mode,
     )
 
 

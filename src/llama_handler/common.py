@@ -59,6 +59,7 @@ DEFAULT_CONFIG_PATH = os.environ.get(
 )
 DEFAULT_RADIANCE_CONFIG_PATH = str(_XDG_CONFIG_HOME / "llama-handler" / "generated" / "radiance.yaml")
 DEFAULT_LLAMA_WEBUI_CONFIG_PATH = str(_XDG_CONFIG_HOME / "llama-handler" / "generated" / "llama-webui.json")
+DEFAULT_CPU_POWER_STATE_PATH = str(_XDG_CONFIG_HOME / "llama-handler" / "cpu-power-state.json")
 DEFAULT_RADIANCE_IMAGE = os.environ.get(
     "RADIANCE_IMAGE",
     "docker.io/stilldeadcode/radiance:latest",
