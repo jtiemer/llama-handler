@@ -34,7 +34,7 @@ Default host RAM reserves across all profiles (configurable via first-run prompt
 
 Auto-detected via KFD (`gfx_target_version` `110501` → `gfx1151`) or PCI ID `1002:1586` (override with `--hardware-profile strix-halo` or `hardware.profile: strix-halo`).
 
-- **Radiance**: `gpu-headroom-mib: 4096` (Radiance also floors at `RAM / 8` on iGPUs), collapses `expert_tiered` → `vram`, drops `prefix-cache-mib`, loads `libhalo`.
+- **Radiance**: `gpu-headroom-mib: 4096` (Radiance also floors at `RAM / 8` on iGPUs), collapses `expert_tiered` → `all_vram`, drops `prefix-cache-mib`, loads `libhalo`.
 - **llama.cpp (`llama-rocm`)**: Strips discrete `override-tensor` CPU offloads and injects `HSA_ENABLE_SDMA=0`, `GPU_MAX_HEAP_SIZE=100`, `GPU_MAX_ALLOC_PERCENT=100`, `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`.
 - **Host setup**: Configure `amdgpu.gttsize` / `ttm.pages_limit` (or BIOS UMA carve-out) for the desired GPU RAM share, and add your user to the `render` and `video` groups.
 

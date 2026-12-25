@@ -54,7 +54,7 @@ class HardwareProfile:
     ram_mib: int | None
     default_parallel: int  # default client concurrency (llama parallel / radiance max-num-seqs)
     radiance_gpu_headroom_mib: int
-    radiance_placement: str  # "auto" | "vram" | "expert_tiered"
+    radiance_placement: str  # "auto" | "all_vram" | "expert_tiered"
     radiance_prefix_cache_mib: int | None  # None = let radiance auto / 0 on unified
     radiance_kernels: str | None
     llama_extra_env: dict[str, str]
@@ -100,7 +100,7 @@ PROFILES: dict[str, HardwareProfile] = {
         # Radiance reserves max(gpu-headroom-mib, RAM/8) on integrated GPUs;
         # keep a sensible floor so the OS never starves under unified memory.
         radiance_gpu_headroom_mib=4096,
-        radiance_placement="vram",
+        radiance_placement="all_vram",
         # On unified memory, host RAM *is* GPU memory: Radiance collapses the
         # host prefix-cache tier to 0 automatically, so don't double-charge RAM.
         radiance_prefix_cache_mib=None,

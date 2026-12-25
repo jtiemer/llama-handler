@@ -152,7 +152,7 @@ models:
       # Profile-specific tweaks (optional):
       profiles:
         strix-halo:
-          placement: vram
+          placement: all_vram
           prefix-cache-mib: null
 
   # Example disabled / optional model template:

@@ -55,7 +55,7 @@ def test_detect_strix_halo_from_kfd(tmp_path: Path):
     assert hw.gfx_target == "gfx1151"
     assert hw.unified_memory is True
     assert hw.default_parallel == 4
-    assert hw.radiance_placement == "vram"
+    assert hw.radiance_placement == "all_vram"
     assert hw.radiance_prefix_cache_mib is None
     assert hw.radiance_gpu_headroom_mib == 4096
     assert hw.llama_extra_env["HSA_ENABLE_SDMA"] == "0"
