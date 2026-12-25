@@ -569,3 +569,54 @@ models:
     r_path, _ = render_radiance_yaml(cfg, force=True)
     r_doc = yaml.safe_load(r_path.read_text(encoding="utf-8"))
     assert r_doc["models"]["m-rad"]["placement"] == "all_vram"
+
+
+def _write_minimal_gguf(path: Path, kv_pairs: list[tuple[str, str]]) -> None:
+    """Write a minimal valid GGUF v3 header containing string KV metadata."""
+    import struct
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    buf = bytearray()
+    buf += b"GGUF"
+    buf += struct.pack("<IQQ", 3, 0, len(kv_pairs))
+    for k, v in kv_pairs:
+        kb = k.encode("utf-8")
+        vb = v.encode("utf-8")
+        buf += struct.pack("<Q", len(kb)) + kb
+        buf += struct.pack("<I", 8)  # GGUF string type
+        buf += struct.pack("<Q", len(vb)) + vb
+    path.write_bytes(bytes(buf))
+
+
+def test_scan_hf_cache_classifies_gguf_by_architecture(tmp_path: Path):
+    """Non-LLM GGUF architectures (e.g. parakeet STT, flux image) are not mapped to llama.cpp."""
+    from llama_handler.config import read_gguf_architecture
+
+    hf_cache = tmp_path / "hf"
+    hub = hf_cache / "hub"
+
+    llm_gguf = hub / "models--org--Qwen3-GGUF" / "snapshots" / "rev1" / "qwen3-Q4_K_M.gguf"
+    _write_minimal_gguf(llm_gguf, [("general.name", "Qwen3"), ("general.architecture", "qwen3")])
+
+    stt_gguf = hub / "models--handy-computer--parakeet-ultra-gguf" / "snapshots" / "rev2" / "parakeet.gguf"
+    _write_minimal_gguf(stt_gguf, [("general.architecture", "parakeet"), ("stt.variant", "tdt-0.6b-ultra")])
+
+    img_gguf = hub / "models--org--flux-gguf" / "snapshots" / "rev3" / "flux-Q8_0.gguf"
+    _write_minimal_gguf(img_gguf, [("general.architecture", "flux")])
+
+    assert read_gguf_architecture(llm_gguf) == "qwen3"
+    assert read_gguf_architecture(stt_gguf) == "parakeet"
+    assert read_gguf_architecture(img_gguf) == "flux"
+
+    scanned = {s.repo_id: s for s in scan_hf_cache(hf_cache)}
+    assert scanned["org/Qwen3-GGUF"].kind == "gguf"
+    assert scanned["org/Qwen3-GGUF"].engines == ["llama-rocm", "llama-vulkan"]
+    assert scanned["org/Qwen3-GGUF"].architecture == "qwen3"
+
+    assert scanned["handy-computer/parakeet-ultra-gguf"].kind == "gguf-audio"
+    assert scanned["handy-computer/parakeet-ultra-gguf"].engines == []
+    assert scanned["handy-computer/parakeet-ultra-gguf"].architecture == "parakeet"
+
+    assert scanned["org/flux-gguf"].kind == "gguf-image"
+    assert scanned["org/flux-gguf"].engines == []
+    assert scanned["org/flux-gguf"].architecture == "flux"
