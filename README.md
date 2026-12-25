@@ -23,6 +23,27 @@ Optional tools: `pyarrow` (`pacman -S python-pyarrow`) for `metrics`; `hf`
 (`llama-handler-git`); tagged releases attach wheel, sdist, source tarball, and
 `.pkg.tar.zst`.
 
+### Recommended Linux Host Setup (One-Time)
+
+For rootless `podman` with AMD GPUs, Radiance pinned host pools (e.g. Qwen4 / Mistral 5 Nano),
+and automatic CPU `performance` switching while containers run:
+
+1. **GPU device groups**: ensure your user is in `render` and `video` (`sudo usermod -aG render,video "$USER"`).
+2. **Unlimited `RLIMIT_MEMLOCK`** (prevents Radiance's pinned host pools from swapping under rootless Podman's default `8 MiB` cap):
+   ```sh
+   sudo install -d -m 755 /etc/security/limits.d /etc/systemd/user.conf.d
+   printf '%s soft memlock unlimited\n%s hard memlock unlimited\n' "$USER" "$USER" | sudo tee /etc/security/limits.d/99-llama-memlock.conf
+   printf '[Manager]\nDefaultLimitMEMLOCK=infinity\n' | sudo tee /etc/systemd/user.conf.d/99-memlock.conf
+   ```
+   *(Applies after logging out/in or rebooting; verify with `ulimit -l` → `unlimited`.)*
+3. **Rootless dynamic CPU governor/EPP switching** (lets `llama-handler` switch to `performance` on container `start` and restore `balance_performance`/`powersave` on `stop` without `sudo` — either install `power-profiles-daemon` or grant `render` group write access):
+   ```sh
+   printf 'z /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference 0664 root render -\nz /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor 0664 root render -\n' | sudo tee /etc/tmpfiles.d/99-cpufreq-render.conf
+   sudo systemd-tmpfiles --create /etc/tmpfiles.d/99-cpufreq-render.conf
+   ```
+
+See [`docs/compatibility.md#linux-host-setup`](docs/compatibility.md#linux-host-setup) for full details and verification steps.
+
 ## Quickstart
 
 ```sh
@@ -117,7 +138,7 @@ Honors `NO_COLOR` / `FORCE_COLOR`, provides "Did you mean …?" typo suggestions
 | Profile | Detection | Default Parallel | VRAM Headroom | Key Auto-Tuning |
 |---|---|---|---|---|
 | `r9700` | `gfx1201` / PCI `1002:7551` (32 GiB) | `4` | `2048 MiB` | Discrete RDNA4; Radiance `libr4d`, llama `fit-target` + `--models-memory-margin` |
-| `strix-halo` | `gfx1151` / PCI `1002:1586` (UMA) | `4` | `4096 MiB` | Unified memory; strips CPU `override-tensor`, sets ROCm UMA env vars, Radiance `libhalo` + `placement: vram` |
+| `strix-halo` | `gfx1151` / PCI `1002:1586` (UMA) | `4` | `4096 MiB` | Unified memory; strips CPU `override-tensor`, sets ROCm UMA env vars, Radiance `libhalo` + `placement: all_vram` |
 | `generic` | Fallback | `3` | `2048 MiB` | Conservative discrete defaults |
 
 ## Docs

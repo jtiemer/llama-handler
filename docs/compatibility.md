@@ -38,6 +38,51 @@ Auto-detected via KFD (`gfx_target_version` `110501` → `gfx1151`) or PCI ID `1
 - **llama.cpp (`llama-rocm`)**: Strips discrete `override-tensor` CPU offloads and injects `HSA_ENABLE_SDMA=0`, `GPU_MAX_HEAP_SIZE=100`, `GPU_MAX_ALLOC_PERCENT=100`, `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`.
 - **Host setup**: Configure `amdgpu.gttsize` / `ttm.pages_limit` (or BIOS UMA carve-out) for the desired GPU RAM share, and add your user to the `render` and `video` groups.
 
+## Linux Host Setup
+
+After installing `llama-handler`, apply these one-time host settings so rootless containers run at full speed without swap stalls or manual `sudo`:
+
+### 1. GPU Device Groups (`render` & `video`)
+
+```sh
+sudo usermod -aG render,video "$USER"
+```
+
+Required for `/dev/kfd` and `/dev/dri` access in rootless Podman/Docker.
+
+### 2. Unlimited `RLIMIT_MEMLOCK` (for Rootless Podman + Radiance Host Pools)
+
+`llama-handler` passes `--ulimit memlock=-1` to Radiance, but rootless Podman cannot exceed your user session's hard limit (often `8 MiB` by default on Arch Linux). When capped at `8 MiB`, Radiance cannot `mlock` its host-tiered expert/n-gram pools (`Qwen4-35B-A3B`, `Mistral 5 Nano`), allowing the kernel to swap them out and causing decode stalls.
+
+```sh
+sudo install -d -m 755 /etc/security/limits.d /etc/systemd/user.conf.d
+printf '%s soft memlock unlimited\n%s hard memlock unlimited\n' "$USER" "$USER" | sudo tee /etc/security/limits.d/99-llama-memlock.conf
+printf '[Manager]\nDefaultLimitMEMLOCK=infinity\n' | sudo tee /etc/systemd/user.conf.d/99-memlock.conf
+```
+
+Log out and back in (or reboot), then verify:
+
+```sh
+ulimit -l   # expected: unlimited
+```
+
+*(Scoped to your user; Radiance's `host-floor-mib`, `host-headroom-mib`, and container `--memory` reserves continue protecting host OS RAM.)*
+
+### 3. Dynamic CPU Performance Switching (`cpu_performance_mode`)
+
+By default (`hardware.cpu_performance_mode: auto`), `llama-handler` switches CPU frequency scaling to `performance` while a container is running and restores your previous setting (e.g. `balance_performance` / `powersave`) once all managed containers stop.
+
+This works automatically without `sudo` if **either**:
+- **`power-profiles-daemon`** (`powerprofilesctl`) or **`tuned`** (`tuned-adm`) is installed and running, **or**
+- The `render` group has write access to `cpufreq` sysfs attributes via `systemd-tmpfiles`:
+
+```sh
+printf 'z /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference 0664 root render -\nz /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor 0664 root render -\n' | sudo tee /etc/tmpfiles.d/99-cpufreq-render.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/99-cpufreq-render.conf
+```
+
+Verify current CPU scaling state anytime with `llama-handler hardware`. Set `hardware.cpu_performance_mode: off` in `models-config.yaml` to disable, or `on` to print a reminder if no writable backend is available.
+
 ## Security & Networking
 
 - **Loopback default (`127.0.0.1:8080`)**: `llama-*` publishes `-p 127.0.0.1:<port>:8080` (`--lan` warns llama-server has no auth). `radiance` uses `--network host` binding `127.0.0.1` so keyless loopback admin routes work directly; `--lan` requires `RADIANCE_API_KEY` (passed via `-e RADIANCE_API_KEY`, never in YAML or argv) unless `--allow-keyless-lan` is passed.
