@@ -41,3 +41,22 @@ def test_compose_yaml_pins_caddy_version_and_volumes():
     assert "caddy_data" in doc["volumes"]
     assert "caddy_config" in doc["volumes"]
     assert any("/etc/caddy/Caddyfile:ro" in v for v in svc["volumes"])
+
+
+def test_export_ca_and_verify_scripts_enforce_strict_tls():
+    export_ca = PROXY_DIR / "export-ca.sh"
+    verify = PROXY_DIR / "verify.sh"
+    assert export_ca.is_file()
+    assert verify.is_file()
+
+    export_text = export_ca.read_text(encoding="utf-8")
+    assert "root.crt" in export_text
+    assert "root.key" not in export_text
+    assert "PRIVATE KEY" in export_text
+
+    verify_text = verify.read_text(encoding="utf-8")
+    # Never allow insecure TLS bypass in verification script
+    assert " -k " not in verify_text
+    assert "--insecure" not in verify_text
+    assert "resource_unavailable" in verify_text
+    assert "/radiance/admin/fleet" in verify_text
