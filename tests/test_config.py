@@ -233,8 +233,8 @@ def test_strix_halo_profile_adjustments(tmp_path: Path):
     m = r_doc["models"]["test-rad"]
     assert m["model"] == "/models/models--org--Test-Rad/snapshots/abc123/model.rad"
     assert m["max-num-seqs"] == 3
-    # Unified memory collapses expert_tiered -> vram and drops host-pool-mib / prefix-cache-mib
-    assert m["placement"] == "vram"
+    # Unified memory collapses expert_tiered -> all_vram and drops host-pool-mib / prefix-cache-mib
+    assert m["placement"] == "all_vram"
     assert "host-pool-mib" not in m
     assert "prefix-cache-mib" not in m
 
@@ -535,3 +535,37 @@ models:
     assert m["draft-depth-load"] == "on"
     assert m["draft-hybrid"] == "on"
     assert m["weights-disk-tier"] is False
+
+
+def test_radiance_legacy_placement_vram_normalized_to_all_vram(tmp_path: Path):
+    """Legacy `placement: vram` in user configs is normalized to Radiance's `all_vram`."""
+    hf_cache = tmp_path / "hf"
+    rad_file = hf_cache / "hub" / "models--org--rad" / "snapshots" / "abc" / "m.rad"
+    rad_file.parent.mkdir(parents=True)
+    rad_file.write_bytes(b"rad")
+
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        f"""
+version: 1
+paths:
+  hf_cache: {hf_cache}
+  radiance_config: {rad_cfg}
+models:
+  m-rad:
+    engines: [radiance]
+    radiance:
+      id: m-rad
+      model: hf:org/rad:m.rad
+      profiles:
+        strix-halo:
+          placement: vram
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_master_config(cfg_path, hardware_override="strix-halo")
+    r_path, _ = render_radiance_yaml(cfg, force=True)
+    r_doc = yaml.safe_load(r_path.read_text(encoding="utf-8"))
+    assert r_doc["models"]["m-rad"]["placement"] == "all_vram"

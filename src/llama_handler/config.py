@@ -1129,11 +1129,16 @@ def build_radiance_doc(
             # No model path and no virtual pool -> skip invalid entry
             continue
 
+        # Normalize legacy/invalid `placement: vram` (e.g. from older skeleton configs)
+        # to Radiance's valid `all_vram` mode.
+        if m_opts.get("placement") == "vram":
+            m_opts["placement"] = "all_vram"
+
         # Apply unified-memory adjustments for Strix Halo unless overridden per profile.
         if cfg.hardware.unified_memory:
             prof_block = (rad_block.get("profiles") or {}).get(cfg.hardware.name) or {}
             if "placement" not in prof_block and m_opts.get("placement") == "expert_tiered":
-                m_opts["placement"] = "vram"
+                m_opts["placement"] = "all_vram"
                 m_opts.pop("host-pool-mib", None)
             if "prefix-cache-mib" not in prof_block:
                 m_opts.pop("prefix-cache-mib", None)
