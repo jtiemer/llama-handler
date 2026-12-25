@@ -74,6 +74,7 @@ DEFAULT_LLAMA_VULKAN_IMAGE = os.environ.get(
     "ghcr.io/ggml-org/llama.cpp:server-vulkan",
 )
 DEFAULT_RUNTIME = os.environ.get("LLAMA_HANDLER_RUNTIME", "auto")
+DEFAULT_NETWORK = os.environ.get("LLAMA_HANDLER_NETWORK", "").strip() or None
 DEFAULT_METRICS_DIR = os.environ.get(
     "LLAMA_HANDLER_METRICS_DIR",
     str(_XDG_CONFIG_HOME / "llama-handler" / "metrics"),
@@ -93,6 +94,11 @@ ENV_VARS: list[tuple[str, str, str]] = [
         "health-gate timeout override in seconds",
     ),
     ("LLAMA_HANDLER_RUNTIME", DEFAULT_RUNTIME, "container runtime override (auto, podman, docker)"),
+    (
+        "LLAMA_HANDLER_NETWORK",
+        DEFAULT_NETWORK or "<unset>",
+        "optional shared container network (e.g. llm-net for Caddy proxy)",
+    ),
     ("RADIANCE_IMAGE", DEFAULT_RADIANCE_IMAGE, "Radiance container image"),
     ("RADIANCE_API_KEY", "<unset>", "optional Radiance API key (required with --lan unless overridden)"),
 ]

@@ -21,6 +21,7 @@ from llama_handler.config import (
     MasterConfig,
     MissingModel,
     format_models_add_command,
+    get_container_network,
     get_radiance_container_ram_mib,
     has_memory_reserves_configured,
     inspect_all_models,
@@ -139,11 +140,13 @@ def _prepare_target_config(
         if cfg is None:
             die("failed to load master config")
         api_key_env = DEFAULT_RADIANCE_API_KEY_ENV if get_radiance_api_key() else None
+        container_network = get_container_network(cfg, getattr(args, "network", None))
         rad_path, wrote = render_radiance_yaml(
             cfg,
             port=args.port,
             lan=getattr(args, "lan", False),
             api_key_env=api_key_env,
+            container_network=container_network,
             force=force_render,
             parallel_forced=parallel_forced,
             warn_missing=warn_missing,

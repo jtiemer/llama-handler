@@ -18,6 +18,7 @@ from llama_handler.cli.helpers import (
 from llama_handler.common import DEFAULT_PORT, TARGETS, die, resolve_target, run_cmd
 from llama_handler.config import (
     MasterConfig,
+    get_container_network,
     get_cpu_performance_mode,
     get_llama_no_webui,
     get_llama_webui_settings,
@@ -156,6 +157,8 @@ def _do_create(
         # Stop any other running engine container if idle; refuse with warning if busy.
         stop_other_running_targets(target, args.host, args.port, force=getattr(args, "force", False))
 
+    container_network = get_container_network(cfg, getattr(args, "network", None))
+
     if tcfg["engine"] == "radiance":
         hw = cfg.hardware if cfg else detect_hardware(hw_override)
         mem_limit_mib = _effective_mem_limit_mib(args, cfg, hw, engine="radiance")
@@ -173,6 +176,7 @@ def _do_create(
             memory_limit_mib=mem_limit_mib,
             start=start,
             image_override=image_override,
+            network=container_network,
         )
         image_label = image_override or get_radiance_image(cfg)
     else:
@@ -213,6 +217,7 @@ def _do_create(
             start=start,
             image_override=image_override,
             gpu_index=getattr(args, "gpu", None),
+            network=container_network,
         )
         image_label = image_override or tcfg["image"]
 

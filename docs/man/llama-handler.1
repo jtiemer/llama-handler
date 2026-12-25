@@ -167,6 +167,11 @@ Override client concurrency slots.
 Bind \fB0.0.0.0\fR instead of loopback (Radiance requires \fBRADIANCE_API_KEY\fR unless
 \fB--allow-keyless-lan\fR is set).
 .TP
+.BI --network " NAME"
+Attach containers to a user-defined container network (for example \fBllm-net\fR behind a
+Caddy TLS reverse proxy) while keeping host port bindings isolated to \fB127.0.0.1\fR.
+Use \fBdefault\fR to opt out of a \fBnetwork:\fR setting in \fImodels-config.yaml\fR.
+.TP
 .BR --download-missing ", " --no-download
 Non-interactively start or suppress background \fBhf\fR downloads for uncached models.
 .SH ENGINES
@@ -224,6 +229,9 @@ Override post-start \fI/health\fR timeout in seconds (default 30s llama, 45s rad
 .TP
 .B LLAMA_HANDLER_RUNTIME
 Container runtime override (\fBauto\fR, \fBpodman\fR, \fBdocker\fR).
+.TP
+.B LLAMA_HANDLER_NETWORK
+Optional shared user-defined container network (e.g. \fBllm-net\fR for the Caddy TLS proxy).
 .TP
 .B LLAMA_HANDLER_NON_INTERACTIVE
 Set to \fB1\fR/\fBtrue\fR/\fByes\fR to disable interactive TTY prompts.
