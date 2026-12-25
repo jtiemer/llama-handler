@@ -1,5 +1,12 @@
 # llama-handler
 
+[![CI](https://github.com/jtiemer/llama-handler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jtiemer/llama-handler/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jtiemer/llama-handler)](https://github.com/jtiemer/llama-handler/releases)
+[![Python](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjtiemer%2Fllama-handler%2Fmain%2Fpyproject.toml&query=%24.project.requires-python&label=Python&color=3776AB)](pyproject.toml)
+[![Engines](https://img.shields.io/badge/Engines-llama.cpp%20%7C%20Radiance-blue)](#targets)
+[![Runtime](https://img.shields.io/badge/Runtime-Podman%20%7C%20Docker-892CA0)](#install)
+[![License](https://img.shields.io/github/license/jtiemer/llama-handler)](LICENSE)
+
 Installable Python CLI (`uv` + PEP 517) for managing
 **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (ROCm / Vulkan) and
 **[Radiance](https://codeberg.org/StillDeadcode/radiance)** containers on
