@@ -1,30 +1,20 @@
 # Usage
 
-Full CLI flags, environment variables, config schema, and package layout.
-Quickstart: [../README.md](../README.md) · Metrics: [metrics.md](metrics.md) ·
-Benchmark: [benchmark.md](benchmark.md) · Platform matrix: [compatibility.md](compatibility.md).
-
-## Install
-
-Requires Python 3.10+, `podman` (preferred) or `docker`, and [`uv`](https://docs.astral.sh/uv/).
-
-```sh
-uv tool install --editable .                # core CLI -> ~/.local/bin/llama-handler
-uv tool install --editable '.[metrics]'     # + pyarrow for `metrics`
-uv sync --group dev && uv run pytest        # dev/test environment
-```
-
-Arch Linux AUR: [`packaging/aur/PKGBUILD`](../packaging/aur/PKGBUILD) (`llama-handler-git`).
+Full CLI flags, environment variables, `models-config.yaml` schema, and package layout.
+Install & Quickstart: [../README.md](../README.md) · Host setup & GPU profiles: [compatibility.md](compatibility.md) ·
+Architecture & ADRs: [architecture/overview.md](architecture/overview.md) · Metrics: [metrics.md](metrics.md) ·
+Benchmark: [benchmark.md](benchmark.md).
 
 ## Global Flags & Environment Variables
 
 Global flags work **before or after** any subcommand:
 `--host`, `--port`, `--hf-cache`, `--preset-file`, `--config`,
 `--hardware-profile {auto,r9700,strix-halo,generic}`, `--runtime {auto,podman,docker}`.
-`llama-handler --version` prints version and git commit provenance (e.g.
-`llama-handler 0.2.1 (964d15d 2026-12-14)` on release tags, or
-`llama-handler 0.2.1 (347fdd9 +3 commits --dirty 2026-12-21)` on post-release / dirty checkouts,
-baked at build time for wheel/AUR installs). Terminal colors honor `NO_COLOR` / `FORCE_COLOR`.
+`llama-handler --version` prints Variant A version and ISO-8601 git provenance (e.g.
+`llama-handler 0.3.0 (c786f84, 2026-12-21T03:33:00+01:00)` on clean release tags, or
+`llama-handler 0.3.0-cf1e6a5 (17 commits ahead of v0.3.0 (c786f84), 2026-12-25T23:09:14+01:00)`
+on post-release checkouts, baked at build time for wheel/AUR installs). Terminal colors honor
+`NO_COLOR` / `FORCE_COLOR`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -35,6 +25,7 @@ baked at build time for wheel/AUR installs). Terminal colors honor `NO_COLOR` / 
 | `LLAMA_HANDLER_METRICS_DIR` | `$XDG_CONFIG_HOME/llama-handler/metrics` | Parquet metrics & config snapshot directory |
 | `LLAMA_HANDLER_HEALTH_TIMEOUT` | `auto` (`30s` llama / `45s` radiance) | Health-gate timeout override in seconds |
 | `LLAMA_HANDLER_RUNTIME` | `auto` | Container runtime (`auto`, `podman`, `docker`) |
+| `LLAMA_HANDLER_NETWORK` | *(unset)* | Optional shared user-defined container network (e.g. `llama-paddock`) |
 | `LLAMA_HANDLER_NON_INTERACTIVE` | *(unset)* | Set `1`/`true`/`yes` to suppress TTY first-run prompts |
 | `LLAMA_HANDLER_ROCM_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-rocm` | Override `llama-rocm` container image |
 | `LLAMA_HANDLER_VULKAN_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-vulkan` | Override `llama-vulkan` container image |
@@ -76,7 +67,7 @@ On the first interactive TTY invocation of `use`, `create`, `start`, `config ren
 
 ### Container Lifecycle
 
-Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu/--device <INDEX|apu|cpu|auto>` (unified across all engines: `ROCR_VISIBLE_DEVICES`, `GGML_VK_VISIBLE_DEVICES`, CPU-only `--n-gpu-layers 0`, or Strix Halo APU), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--no-webui` (llama; also configurable via `llama.no_webui: true`), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`, `--download-missing`, `--no-download`, `--dry-run`.
+Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default `1`), `--memory-margin MiB` (llama, default `min_vram_free_mib` on discrete GPUs; `0` disables), `--max-ram-gb G` (`0` = unlimited), `--lan`, `--network NAME` (e.g. `llama-paddock`; `default` opts out of YAML `network:`), `--allow-keyless-lan` (Radiance), `--restart [always|on-failure|no|unless-stopped]`, `--gpu/--device <INDEX|apu|cpu|auto>` (unified across all engines: `ROCR_VISIBLE_DEVICES`, `GGML_VK_VISIBLE_DEVICES`, CPU-only `--n-gpu-layers 0`, or Strix Halo APU), `--seccomp [unconfined|bundled|PATH]` (Radiance), `--no-webui` (llama; also configurable via `llama.no_webui: true`), `--extra FLAGS` (repeatable, `shlex.split`), `--force`, `--force-render`, `--health-timeout S`, `--download-missing`, `--no-download`, `--dry-run`.
 
 | Command | Behavior |
 |---|---|
@@ -91,7 +82,7 @@ Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default 
 | `status [--json]` | Lists all 3 containers, runtime, published ports, live engine reachability, isolated Web UI URL, active/sleeping/parked models, busy/idle count, and any active background HF downloads. |
 | `open` (`ui`) `[--print]` | Opens (or prints) the active engine's Web UI using distinct loopback origins (`http://127.0.0.1:<port>/` for llama.cpp vs `http://localhost:<port>/` for Radiance) so browser caches / Service Workers never collide across engine switches. |
 | `hardware` (`hw`) `[--json]` | Prints detected AMD GPU profile, GFX target, VRAM/RAM, parallelism, and tuning notes. |
-| `completion bash\|zsh\|fish\|install [--shell auto\|bash\|zsh\|fish] [--rc]` | Prints dynamic tab-completion script (with collision-safe guarded `lha` alias that yields if `/usr/bin/lha` exists) or installs user-local completions. Pass `--rc` to idempotently add startup activation to `~/.bashrc` / `~/.zshrc` (Fish also writes `conf.d/llama-handler.fish` automatically). Engine-filtered model completion and live sysfs-probed hardware completion run via fast `llama-handler _complete` (<50 ms). |
+| `completion [bash\|zsh\|fish\|install] [--shell auto\|bash\|zsh\|fish] [--rc]` | Bare `completion` prints group help (exit `0`). Prints dynamic tab-completion script (with collision-safe guarded `lha` alias that yields if an external `lha` exists on `$PATH`) or installs user-local completions. Pass `--rc` to idempotently add startup activation to `~/.bashrc` / `~/.zshrc` (Fish also writes `conf.d/llama-handler.fish` automatically). Engine-filtered model completion and live sysfs-probed hardware completion run via fast `llama-handler _complete` (<50 ms). |
 | `help [cmd [subcmd]]` | Prints top-level grouped help (also printed on bare `llama-handler` with no arguments), or full `--help` for a specific command / nested subcommand (e.g. `help config render`). |
 | `version [--json]` | Prints version and git commit provenance (same as `--version`), or structured JSON with `--json`. |
 
@@ -125,42 +116,37 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 |---|---|
 | `config init [--force] [-y] [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]` | Writes skeleton `models-config.yaml` and runs memory reserve setup (unless `-y`/non-TTY). |
 | `config memory [-y] [--min-vram-gb G] [--min-ram-free-gb G] [--max-llm-ram-gb G]` | Updates memory reserves in `models-config.yaml` preserving comments. |
-| `config render [--engine all\|llama\|radiance] [--parallel N] [--lan] [--force] [--download-missing]` | Renders `presets.ini`, `llama-webui.json` (if configured), and/or `radiance.yaml` on demand; warns and omits uncached models without auto-downloading unless `--download-missing` is passed. |
+| `config render [--engine all\|llama\|radiance] [--parallel N] [--lan] [--network NAME] [--force] [--download-missing]` | Renders `presets.ini`, `llama-webui.json` (if configured), and/or `radiance.yaml` on demand; warns and omits uncached models without auto-downloading unless `--download-missing` is passed. Bare `config` prints group help (exit `0`). |
 | `config import-webui <file.json>` | Imports an exported llama.cpp Web UI settings JSON into `llama.webui` in `models-config.yaml` and renders `llama-webui.json`. |
 | `config scan [--json]` | Alias for `models --scan`. |
 | `config show [--json]` | Prints resolved config paths, hardware profile, parallelism, VRAM/RAM reserves, effective container RAM cap, and configured models. |
 | `metrics [target] [--out DIR] [--full] [--json]` | Incremental (or `--full`) request + error Parquet metrics across all existing containers (or one target) with content-addressed config snapshots. Requires `pyarrow`. See [metrics.md](metrics.md). |
 
-## Package Architecture (`src/llama_handler/`)
+## Package Architecture
 
-| Module | Responsibility |
+| Module (`src/llama_handler/`) | Responsibility |
 |---|---|
 | `common.py` | Constants, env parsers, `TARGETS` / aliases, `die`, `run_cmd` |
 | `hardware.py` | Sysfs/KFD/DRM/CPU detection, `r9700`/`strix-halo`/`generic` profiles, `MemoryReserves` |
-| `config.py` | Master YAML loading, memory reserve prompt/persistence, HF cache scanner, Jinja2 renderers, mtime guard |
+| `cpu_power.py` | Rootless dynamic CPU `performance` governor/EPP switching & state restore (`powerprofilesctl`, `tuned-adm`, sysfs) |
+| `config.py` | YAML 1.2 master config loader, memory reserve prompt/persistence, HF cache + GGUF arch scanner, atomic `0o644` Jinja2 renderers, mtime guard |
 | `http_client.py` | Stdlib `http.client.HTTPConnection` JSON client (avoids server-side `TIME_WAIT`, handles transient resets/HTTP/JSON errors) |
 | `engines.py` | Unified llama.cpp & Radiance API adapters, live engine detection, busy/idle checks, status polling |
-| `container.py` | Runtime autodetection (`podman`/`docker`), TCP port/`TIME_WAIT` probe & wait, command builders (`run -d` / `create`), Podman `CreateCommand` rewriter, idle-gated switching |
+| `container.py` | Runtime autodetection (`podman`/`docker`), TCP port/`TIME_WAIT` probe & wait, command builders (`run -d` / `create`, `--network`), Podman `CreateCommand` rewriter, idle-gated switching |
 | `images.py` | OCI image reference parsing, local digest inspection, and OCI Distribution v2 latest version-tag resolution & pulling |
 | `hf.py` | `hf` / `huggingface-cli` auth check, detached & managed background downloads (`models add`, deduplication, active-job tracking, and deferred atomic config updates on completion) |
 | `metrics/` | Package: `records.py`, `identity.py`, `containers.py`, `redact.py`, `llama_logs.py`, `radiance_logs.py`, `parquet.py`, and `__init__.py` (`collect_metrics`) |
 | `_entry.py` | Lightweight CLI entrypoint with fast `_complete` dispatch bypassing heavy imports |
-| `completion.py` | Dynamic Bash/Zsh/Fish tab-completion engine, engine-filtered model lookup, live sysfs hardware completion, `completion install`, and collision-safe `lha` alias |
-| `version.py` | Git/build-time commit provenance formatter for `--version` (release hash + date, `+N commits`, `--dirty`) |
+| `completion.py` | Dynamic Bash/Zsh/Fish tab-completion engine, engine-filtered model lookup, live sysfs hardware completion, `completion install`, and `$PATH` collision-checked `lha` alias |
+| `version.py` | Variant A git/build-time ISO-8601 commit provenance formatter for `--version` / `version --json` |
 | `cli/` | Package: `main.py` (grouped help, `SmartArgumentParser`, argparse tree), `style.py` (TTY/`NO_COLOR` ANSI styling), `helpers.py`, `containers.py`, `models.py`, `config_cmd.py`, `metrics_cmd.py`, `hardware_cmd.py` |
 | `data/` | `seccomp-radiance.json`, `gemma3.jinja`, `models-config.example.yaml` |
 | `templates/` | `presets.ini.j2`, `radiance.yaml.j2` |
 
 ## Versioning & Release Policy
 
-`llama-handler` follows [Semantic Versioning](https://semver.org/):
+`llama-handler` follows [Semantic Versioning](https://semver.org/) managed via Commitizen (`.cz.toml` — see [CONTRIBUTING.md](../CONTRIBUTING.md)):
 
-- **`0.x.y` (pre-1.0):** `0.MINOR.0` marks feature releases (new commands, config sections, or
-  structural refactors); `0.MINOR.PATCH` marks backwards-compatible bug fixes. Minor versions may
-  refine CLI flags or config keys with release notes in [CHANGELOG.md](../CHANGELOG.md).
-- **`1.0.0+`:** once the CLI and `models-config.yaml` schema are declared stable, breaking changes
-  require a major version bump.
-- **Single source of truth:** `pyproject.toml` `[project].version` and `llama_handler.__version__`
-  are verified to match in pytest, and `.github/workflows/release.yml` verifies every `vX.Y.Z`
-  release tag against `pyproject.toml` before building Python wheels, source tarballs, and Arch
-  `.pkg.tar.zst` artifacts.
+- **`0.x.y` (pre-1.0):** `0.MINOR.0` marks feature releases; `0.MINOR.PATCH` marks backwards-compatible bug fixes. See [CHANGELOG.md](../CHANGELOG.md).
+- **`1.0.0+`:** once the CLI and `models-config.yaml` schema are declared stable, breaking changes require a major version bump.
+- **Version parity & supply-chain verification:** CI verifies `.cz.toml == pyproject.toml == llama_handler.__version__` on every PR. Tagged releases (`vX.Y.Z`) pass a full Python compatibility matrix gate (`3.10`, `3.12`, `3.14`) before publishing wheels, sdists, source tarballs, Arch `.pkg.tar.zst` packages, CycloneDX SBOMs, and SLSA build provenance attestations (see [SECURITY.md](../SECURITY.md)).

@@ -6,9 +6,11 @@ Detailed release history: [CHANGELOG.md](../CHANGELOG.md).
 ## Current Status
 
 Core CLI, engine management (`llama-rocm`, `llama-vulkan`, `radiance`), hardware profiles
-(`r9700`, `strix-halo`, `generic`), VRAM/RAM reserves, Hugging Face downloads, Web UI isolation
-& persistence, consolidated Parquet metrics, and the opt-in `pi-agent` benchmark harness
-(including `--resume` with session repair) are implemented and tested.
+(`r9700`, `strix-halo`, `generic`), VRAM/RAM reserves, dynamic CPU `performance` scaling,
+Caddy TLS reverse proxy (`llama-paddock`), Hugging Face downloads, Web UI isolation
+& persistence, consolidated Parquet metrics, supply-chain security/CI hardening, and the
+opt-in `pi-agent` benchmark harness (including `--resume` with session repair) are
+implemented and tested.
 
 ## Up Next
 
@@ -20,45 +22,45 @@ Relative priority legend: **`P1`** immediate/foundational → **`P2`** high → 
 | --- | --- | --- | --- |
 | **P1** | **#66** Paiton engine support (LLMs, media servers, jobs) | Engines | Immediate R9700 throughput unlock (Qwen4-35B-A3B) + vLLM `/metrics` & per-model container switching |
 | **P1** | Live benchmark sweeps (`p4` / `p6`) | Benchmarks | Evaluate `llama.cpp`, `Radiance`, and `Paiton` on `code` + arXiv `text` benchmarks |
-| **P2** | **#73** Cross-platform dependency checker & installer (`check`/`install requirements`) | CLI & Ops | Ensures per-command preflight checks & version-compatible installs across Linux/WSL2/macOS before adding media engines |
-| **P2** | **#68** Image generation (`FLUX.2 klein 4B`, `sd-vulkan`/`sd-rocm`) | Media Engines | Smallest footprint (~2–3 GB C++ `sd-server`), near-Paiton speed, unlocks GGUF image & Wan/LTX video |
-| **P2** | **#69** Video + audio generation (`MiniMax H3`, shared ROCm) | Media Engines | Establishes one shared open-source ROCm/AITER/ComfyUI base reused across heavy media workloads |
-| **P2** | **#58** LAN / VPN authentication & TLS/HTTPS | Security | Needed before exposing multi-modality APIs beyond loopback |
+| **P2** | **#58** Native HTTPS/auth in `http_client`, `--bind-host`, `llama-server --api-key`, NetBird docs | Security | Completes remaining native CLI/engine items beyond the shipped Caddy TLS proxy (`#115`–`#118`, `#124`) |
+| **P2** | **#126** Remote control over SSH | CLI & Ops | Seamless remote fleet control over SSH with saved host/credential profiles |
+| **P2** | **#125** Optional decoupled Chat UI container on `llama-paddock` | UI & Proxy | Consistent chat UI across Radiance & `llama.cpp` without browser Service Worker collisions |
+| **P2** | **#91** Container flag drift detection across upgrades | CLI & Ops | Warns when saved container flags drift from updated `llama-handler` defaults |
+| **P2** | **#73** Cross-platform dependency checker & installer (`check`/`install requirements`) | CLI & Ops | Per-command preflight checks & version-compatible installs across Linux/WSL2/macOS |
+| **P2** | **#82 / #83 / #84** STT/TTS runtimes, image modality awareness, and Docling HTTP runtime | Modalities | Extends `llama-handler` beyond text/VLM LLMs to speech, vision metadata, and document parsing |
+| **P2** | **#68 / #69** Image (`FLUX.2 klein 4B`) & Video+Audio (`MiniMax H3`) generation | Media Engines | Lean `sd-server` + shared open-source ROCm/AITER/ComfyUI media base |
 | **P2** | Benchmark compaction, KV prefix sharing, reports & `metrics --summary` | Benchmarks & Metrics | Keeps long runs lightweight and speeds up cross-engine analysis |
-| **P3** | **#70** 3D Gaussian Splat generation (`Idol`, open ROCm) | Media Engines | Reuses the shared ROCm media base from `#69` with AITER/SageAttention + multi-worker R9700 batching |
+| **P3** | **#70** 3D Gaussian Splat generation (`Idol`, open ROCm) | Media Engines | Reuses the shared ROCm media base from `#69` |
 | **P3** | **#33** Unified web dashboard & Prometheus endpoint | Observability | Live cross-engine telemetry once LLM + media metrics schemas settle |
-| **P3** | **#41** Signed commits, Radiance spec metrics, systemd/Quadlet | Ops & Stability | Hardening and background service ergonomics |
-| **P4** | **#32** Optional local desktop GUI | UI | Built cleanly on top of `#71` (`--json`) and `#33` |
-| **P4** | `v1.0.0` stabilization | Release | Freeze CLI flags, Parquet schema, and `models-config.yaml` v1 schema |
+| **P3** | **#41** Signed commits on `main` | Ops & Stability | Enforce SSH/GPG commit signing once configured locally |
+| **P4** | **#32** Optional local desktop GUI & `v1.0.0` stabilization | UI & Release | Built cleanly on top of `--json` and `#33`; freeze v1 schemas |
 
-### CLI & Developer Experience
-- [ ] **`[P2]` Cross-platform dependency checker & installer (#73)**: standalone `$SYSTEM`-aware (`WSL2`, `debian`, `ubuntu`, `redhat`, `fedora`, `opensuse`, `arch`, `omarchy`, `cachyos`, `macos`) dependency script with version compatibility checks, native-repo primary + fallback (`uv tool`/`curl` lowest) install sources, `llama-handler check requirements` / `install requirements` commands, and per-command preflight checks offering guided section installation.
+### CLI, Remote Control & Operations
+- [ ] **`[P2]` Remote control over SSH (#126)**: manage remote `llama-handler` GPU hosts with saved SSH profiles as if local.
+- [ ] **`[P2]` Optional decoupled Chat UI container (#125)**: standalone chat frontend on `llama-paddock` backed by Caddy's unified `/v1` API.
+- [ ] **`[P2]` Container flag drift detection (#91)**: detect and warn when existing containers were created with outdated flags after `llama-handler` upgrades.
+- [ ] **`[P2]` Cross-platform dependency checker & installer (#73)**: standalone `$SYSTEM`-aware dependency script and `check`/`install requirements` commands.
 
-### Engines & Media Modalities
-- [ ] **`[P1]` Paiton engine support (#66)**: add `paiton` target (Podman + Docker) using prebuilt per-model GHCR images (assumed present locally; no image building/inlining), supporting vLLM OpenAI LLMs/VLMs (`kind: llm`), media HTTP/Web UI servers (`kind: server`), and one-shot GPU-exclusive CLI jobs (`kind: job`), unified weight/cache storage under `paths.hf_cache`, vLLM `/metrics` idle checks, and consolidated Parquet metrics + benchmark harness integration.
-- [ ] **`[P2]` Open-source image generation (#68)**: add lean `sd-vulkan` / `sd-rocm` targets (`stable-diffusion.cpp` `sd-server`, ~1.5–3.5 GB image, OpenAI `/v1/images/generations` + Web UI) with `FLUX.2 klein 4B` (GGUF/safetensors) as reference, plus optional shared ROCm/AITER fallback and `models-config.yaml` integration.
-- [ ] **`[P2]` Open-source video + audio generation (#69)**: add shared open-source ROCm headless ComfyUI/media target (`video-rocm` with AITER/SageAttention, pinned-RAM text-encoder offload, and persistent compile caches) with `MiniMax H3 Ref2VA` (`.mp4` video + 32 kHz stereo audio) as reference, plus `sd-server` for GGML-supported video (`Wan2.2`/`LTX`).
-- [ ] **`[P3]` Open-source 3D Gaussian Splat generation (#70)**: add warm HTTP `3d-rocm` target reusing the shared ROCm media base with `Idol` (`speridlabs/idol` → `.ply`/`.spz`) as reference, replacing generic ROCm SDPA with AITER/SageAttention + `torch.compile` + seeded MIOpen cache and supporting multi-worker/batched execution on 32 GB R9700.
+### Engines & New Modalities
+- [ ] **`[P1]` Paiton engine support (#66)**: prebuilt GHCR per-model images (`kind: llm|server|job`), unified `hf_cache`, vLLM `/metrics` idle checks, and metrics/benchmark integration.
+- [ ] **`[P2]` Speech-to-text / text-to-speech (#82)**, **image modality awareness (#83)**, and **Docling document-parsing runtime & HTTP endpoint (#84)**.
+- [ ] **`[P2]` Open-source image generation (#68)** (`sd-vulkan` / `sd-rocm`, `FLUX.2 klein 4B`) and **video + audio generation (#69)** (`MiniMax H3`, shared ROCm media base).
+- [ ] **`[P3]` Open-source 3D Gaussian Splat generation (#70)** (`Idol` on shared ROCm media base).
 
-### Benchmark Harness & Evaluation
-- [ ] **`[P1]` Live benchmark sweeps (`p4` / `p6`)**: complete full `code` (RDFLib) + arXiv `text` (Stiglitz) live runs across `llama.cpp`, `Radiance`, and `Paiton` and compare throughput, latency, context growth, and referee scores.
-- [ ] **`[P2]` Transcript size compaction**: filter or compact streaming `message_update` / `tool_execution_update` deltas in `transcript.jsonl` (currently reaches ~700 MB on hour-long runs) while keeping full `tool_execution_end` / `message_end` handoff fidelity.
-- [ ] **`[P2]` Subagent KV prefix sharing / context handoff**: optional shared static prefix or parent-session fork for parallel workers (keeping reviewers fresh-context) to maximize KV cache reuse at higher concurrency (`p6`).
-- [ ] **`[P2]` Benchmark comparison report**: lightweight DuckDB / Python script summarizing `<metrics-dir>/benchmark/*.parquet` + `run-summary-*.json` side-by-side across engines and config sets.
-
-### Metrics, Dashboard & UI
-- [ ] **`[P2]` Quick CLI metrics summary**: optional `llama-handler metrics --summary` table (decode/prefill tok/s, TTFT, solo vs parallel, error rate) without writing custom SQL.
-- [ ] **`[P3]` Unified web dashboard & Prometheus endpoint (#33)**: live inference dashboard and Prometheus metrics exporter (evaluate container inlining vs. sidecar/host exporter).
-- [ ] **`[P3]` Radiance per-request speculative metrics**: populate `draft_tokens_generated` / `draft_tokens_accepted` once exposed per request in Radiance logs or `/metrics`.
-- [ ] **`[P4]` Optional local desktop GUI (#32)**: lightweight desktop GUI frontend on top of `llama-handler`.
-
-### Security, Operations & Stability
-- [ ] **`[P2]` LAN & remote/VPN authentication and TLS/HTTPS (#58)**: proper auth and TLS termination for non-loopback inference access.
-- [ ] **`[P3]` Signed commits on `main` (#41)**: enforce SSH/GPG commit signing on `main` once local signing is configured.
-- [ ] **`[P3]` systemd / Quadlet user units**: optional unit generation for rootless podman auto-start on boot.
-- [ ] **`[P4]` `v1.0.0` stabilization**: freeze CLI flag names, Parquet schema, and `models-config.yaml` v1 schema once `#71`, `#66`, media targets, and live benchmark feedback are folded in.
+### Benchmark Harness, Metrics & Security
+- [ ] **`[P1]` Live benchmark sweeps (`p4` / `p6`)**, **`[P2]` transcript compaction**, **subagent KV prefix sharing**, **comparison reports**, and **`metrics --summary`**.
+- [ ] **`[P2]` Remaining native `#58` items**: `llama-server --api-key`, `--bind-host <ip>`, HTTPS/CA support in `llama_handler.http_client`, and NetBird remote-access docs.
+- [ ] **`[P3]` Unified web dashboard & Prometheus endpoint (#33)**, **Radiance per-request speculative metrics**, and **signed commits on `main` (#41)**.
+- [ ] **`[P4]` Optional local desktop GUI (#32)** and **`v1.0.0` stabilization**.
 
 ## Shipped Milestones
+
+### Unreleased (`main`, post-`v0.3.0`)
+- [x] **Caddy TLS reverse proxy & `llama-paddock` isolation** (#115–#118, #124; part of #58): `--network` / `LLAMA_HANDLER_NETWORK` / `network:` YAML support with loopback-only host publishing, pinned Caddy `2.11.9-alpine` Quadlet & compose stack, unified active-engine `/v1/*` route (Radiance preferred → `llama.cpp` fallback) + explicit `/radiance/*` and `/llamacpp/*` routes, Bearer auth (`401`), blocked admin/diagnostics (`403`), fail-fast `503 resource_unavailable`, public-only `export-ca.sh`, and strict-TLS `verify.sh`.
+- [x] **Supply-chain security & CI/CD hardening** (Epic #104: #106–#110): 40-char SHA-pinned GitHub Actions, `workflow_dispatch` + PR-cancelling `concurrency`, `uv sync --locked`, checksum-verified Trivy `0.74.0` scanning (`ci-tools.env`), `SECURITY.md`, Dependabot Conventional Commit prefixes, and SLSA provenance + CycloneDX SBOM release attestations.
+- [x] **Contributor governance, release discipline & CLI polish** (Epic #105: #111–#114): `.editorconfig`, `CONTRIBUTING.md`, Commitizen (`.cz.toml`) + `commit-msg` hook + CI version metadata parity, dynamic README badges, release `python-matrix` gate, Variant A ISO-8601 `%cI` `--version` provenance, `$PATH` alias collision check, and bare `config`/`completion` exit-0 help.
+- [x] **Dynamic CPU `performance` scaling & host tuning docs** (#100, #102): rootless `cpu_power.py` (`auto|on|off`, `powerprofilesctl` / `tuned-adm` / sysfs EPP) and documented one-time `RLIMIT_MEMLOCK=unlimited` + `tmpfiles.d` setup.
+- [x] **Config & engine reliability fixes** (#85–#90, #98): YAML 1.2 `on`/`off` loader, atomic `0o644` writes + parent-directory `:ro` mounts for live Radiance `/admin/reload`, Strix Halo `all_vram` normalization, GGUF `general.architecture` audio exclusion, local `*mmproj*.gguf` resolution, and Radiance `host-pool-mib` budget warnings + Mistral 5 Nano config.
 
 ### `v0.3.0` (2026-12-21)
 - [x] CLI overhaul (#71): grouped `--help` with `<action> [engine] [model] [options]` grammar & examples, unified `--gpu`/`--device` selection, fast dynamic Bash/Zsh/Fish tab-completion (engine-filtered models & live-probed sysfs hardware), collision-safe guarded `lha` alias, `llama-handler(1)` manpage + PKGBUILD wiring, typo suggestions, `--dry-run`, `--json` on `status`/`capabilities`/`config show`, TTY/`NO_COLOR` styling, and `--version` commit provenance (`+N commits`, `--dirty`, release/commit date).
