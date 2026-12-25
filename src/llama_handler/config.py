@@ -1223,7 +1223,7 @@ def build_radiance_doc(
 
     server: dict[str, Any] = dict(rad_cfg.get("server") or {})
     # With --network host (default), bind 127.0.0.1 unless --lan is set.
-    # On a user-defined bridge network (e.g. llm-net behind a TLS proxy), bind
+    # On a user-defined bridge network (e.g. llama-paddock behind a TLS proxy), bind
     # 0.0.0.0 inside the isolated container namespace while the host port stays
     # bound strictly to 127.0.0.1 unless --lan is passed.
     bridge_network = bool(container_network and container_network != "host")

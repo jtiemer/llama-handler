@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Create the deterministic shared `llm-net` Podman network (dns_enabled: true)
+# Create the deterministic shared `llama-paddock` Podman network (dns_enabled: true)
 # and audit backend loopback isolation for the Caddy TLS reverse proxy.
 # =============================================================================
 set -euo pipefail
 
-NETWORK_NAME="${LLM_PROXY_NETWORK:-llm-net}"
+NETWORK_NAME="${LLM_PROXY_NETWORK:-llama-paddock}"
 RUNTIME="${LLAMA_HANDLER_RUNTIME:-podman}"
 
 if ! command -v "$RUNTIME" >/dev/null 2>&1; then
