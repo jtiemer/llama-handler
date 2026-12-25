@@ -467,3 +467,71 @@ models:
     for rendered in (presets_path, rad_path, webui_path):
         mode = stat.S_IMODE(rendered.stat().st_mode)
         assert mode == 0o644, f"expected 0o644 for {rendered.name}, got {oct(mode)}"
+
+
+def test_yaml12_preserves_unquoted_on_off_for_radiance_and_llama(tmp_path: Path):
+    """Unquoted on/off scalars stay strings (YAML 1.2) while true/false remain booleans."""
+    hf_cache = tmp_path / "hf"
+    rad_file = hf_cache / "hub" / "models--org--m5n" / "snapshots" / "abc" / "m5n.rad"
+    rad_file.parent.mkdir(parents=True)
+    rad_file.write_bytes(b"rad")
+    gguf_file = hf_cache / "hub" / "models--org--q4" / "snapshots" / "def" / "q4-Q4_K_M.gguf"
+    gguf_file.parent.mkdir(parents=True)
+    gguf_file.write_bytes(b"gguf")
+
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        f"""
+version: 1
+paths:
+  hf_cache: {hf_cache}
+  radiance_config: {rad_cfg}
+models:
+  q4-gguf:
+    enabled: true
+    engines: [llama-rocm]
+    llama:
+      hf-repo: org/q4:Q4_K_M
+      flash-attn: on
+      lazy-mode: on
+      context-shift: true
+  m5n-rad:
+    enabled: true
+    engines: [radiance]
+    radiance:
+      id: mistral-5-nano
+      model: hf:org/m5n:m5n.rad
+      prefill-span-first: on
+      prefill-tail-snapshot: off
+      draft-coupling: on
+      draft-depth-load: on
+      draft-hybrid: on
+      weights-disk-tier: false
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_master_config(cfg_path, hardware_override="r9700")
+    presets_path, _ = render_presets_ini(cfg, force=True)
+    rad_path, _ = render_radiance_yaml(cfg, force=True)
+
+    presets_text = presets_path.read_text(encoding="utf-8")
+    assert "flash-attn = on" in presets_text
+    assert "lazy-mode = on" in presets_text
+    assert "context-shift = true" in presets_text
+
+    from llama_handler.config import load_yaml_safe
+
+    rad_text = rad_path.read_text(encoding="utf-8")
+    # Rendered YAML must not emit boolean true/false for on/off enum keys.
+    assert "draft-coupling: true" not in rad_text
+    assert "prefill-tail-snapshot: false" not in rad_text
+    r_doc = load_yaml_safe(rad_text)
+    m = r_doc["models"]["mistral-5-nano"]
+    assert m["prefill-span-first"] == "on"
+    assert m["prefill-tail-snapshot"] == "off"
+    assert m["draft-coupling"] == "on"
+    assert m["draft-depth-load"] == "on"
+    assert m["draft-hybrid"] == "on"
+    assert m["weights-disk-tier"] is False
