@@ -44,6 +44,7 @@ from llama_handler.common import (
 from llama_handler.completion import cmd_completion
 from llama_handler.container import set_runtime_override
 from llama_handler.hardware import PROFILES
+from llama_handler.reverse_proxy import DEFAULT_HTTPS_PORT, DEFAULT_PROXY_NETWORK, cmd_reverse_proxy
 from llama_handler.version import format_version
 
 _INVALID_CHOICE_RE = re.compile(
@@ -92,6 +93,7 @@ Commands by role:
 
   Config & shell:
     config          Manage master models-config.yaml (init, memory, render, import-webui, scan, show)
+    reverse-proxy   Manage bundled Caddy TLS reverse proxy (init, start, stop, status, export-ca, verify)
     completion      Print or install Bash/Zsh/Fish tab-completion and collision-safe `lha` alias
     help            Show top-level help or detailed help for any command (`help <action>`)
 
@@ -118,6 +120,8 @@ class SmartArgumentParser(argparse.ArgumentParser):
 
             if arg == "config_action":
                 arg_label = "config subcommand"
+            elif arg == "reverse_proxy_action":
+                arg_label = "reverse-proxy subcommand"
             elif arg == "completion_action":
                 arg_label = "completion subcommand"
             elif arg == "target" and "radiance" in choices:
@@ -697,6 +701,103 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cfg_show.add_argument("--json", action="store_true", help="Print resolved config summary as JSON")
     p_cfg_show.set_defaults(func=cmd_config)
+
+    p_rp = sub.add_parser(
+        "reverse-proxy",
+        parents=[common],
+        help="Manage bundled Caddy TLS reverse proxy (init, start, stop, status, export-ca, verify)",
+    )
+    p_rp.set_defaults(func=cmd_reverse_proxy)
+    rp_sub = p_rp.add_subparsers(dest="reverse_proxy_action", required=False)
+
+    p_rp_init = rp_sub.add_parser(
+        "init",
+        parents=[common],
+        help="Create network, Caddyfile, 0600 proxy.env, client helper, and Podman Quadlet",
+    )
+    p_rp_init.add_argument(
+        "--remote-host",
+        default=None,
+        help="Remote hostname for HTTPS (e.g. host.fritz.box)",
+    )
+    p_rp_init.add_argument(
+        "--https-port",
+        type=int,
+        default=DEFAULT_HTTPS_PORT,
+        help=f"HTTPS port published by Caddy (default: {DEFAULT_HTTPS_PORT})",
+    )
+    p_rp_init.add_argument(
+        "--tls-mode",
+        default="internal",
+        help="TLS mode: 'internal' (Caddy local CA) or ACME email/directive (default: internal)",
+    )
+    p_rp_init.add_argument(
+        "--network",
+        default=DEFAULT_PROXY_NETWORK,
+        help=f"Shared container network name (default: {DEFAULT_PROXY_NETWORK})",
+    )
+    p_rp_init.add_argument("--force", action="store_true", help="Overwrite existing reverse-proxy files")
+    p_rp_init.add_argument("--no-quadlet", action="store_true", help="Skip installing Podman Quadlet unit")
+    p_rp_init.set_defaults(func=cmd_reverse_proxy)
+
+    p_rp_start = rp_sub.add_parser("start", parents=[common], help="Start Caddy reverse proxy")
+    p_rp_start.add_argument(
+        "--network",
+        default=DEFAULT_PROXY_NETWORK,
+        help=f"Shared container network name (default: {DEFAULT_PROXY_NETWORK})",
+    )
+    p_rp_start.set_defaults(func=cmd_reverse_proxy)
+
+    p_rp_stop = rp_sub.add_parser("stop", parents=[common], help="Stop Caddy reverse proxy")
+    p_rp_stop.set_defaults(func=cmd_reverse_proxy)
+
+    p_rp_restart = rp_sub.add_parser("restart", parents=[common], help="Restart Caddy reverse proxy")
+    p_rp_restart.add_argument(
+        "--network",
+        default=DEFAULT_PROXY_NETWORK,
+        help=f"Shared container network name (default: {DEFAULT_PROXY_NETWORK})",
+    )
+    p_rp_restart.set_defaults(func=cmd_reverse_proxy)
+
+    p_rp_status = rp_sub.add_parser("status", parents=[common], help="Show Caddy reverse-proxy status")
+    p_rp_status.add_argument("--json", action="store_true", help="Print status as JSON")
+    p_rp_status.set_defaults(func=cmd_reverse_proxy)
+
+    p_rp_ca = rp_sub.add_parser(
+        "export-ca",
+        parents=[common],
+        help="Export public Caddy root CA (never private key) and combined user CA bundle",
+    )
+    p_rp_ca.add_argument("--out", default=None, help="Output directory for caddy-root.crt & ca-bundle.crt")
+    p_rp_ca.set_defaults(func=cmd_reverse_proxy)
+
+    p_rp_val = rp_sub.add_parser("validate", parents=[common], help="Validate Caddyfile syntax via Caddy")
+    p_rp_val.add_argument("--caddyfile", default=None, help="Path to Caddyfile (default: bundled template)")
+    p_rp_val.set_defaults(func=cmd_reverse_proxy)
+
+    p_rp_ver = rp_sub.add_parser(
+        "verify",
+        parents=[common],
+        help="Run strict CA-verified TLS, routing, auth, admin-403, and fail-fast 503 checks",
+    )
+    p_rp_ver.add_argument(
+        "--env-file",
+        default=None,
+        help="Path to proxy.env (default: ~/.config/llama-handler/proxy.env)",
+    )
+    p_rp_ver.add_argument(
+        "--cacert",
+        default=None,
+        help="Path to public CA certificate (default: exported caddy-root.crt)",
+    )
+    p_rp_ver.add_argument(
+        "--test-recovery",
+        choices=["radiance", "llama-rocm", "llama-vulkan"],
+        default=None,
+        help="Optionally stop & restart a backend container to assert 503 -> 200 recovery",
+    )
+    p_rp_ver.add_argument("--json", action="store_true", help="Print verification report as JSON")
+    p_rp_ver.set_defaults(func=cmd_reverse_proxy)
 
     p_comp = sub.add_parser(
         "completion",

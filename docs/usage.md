@@ -92,9 +92,9 @@ Shared create/switch flags: `--parallel/-P N`, `--models-max N` (llama, default 
 
 Runs with `--network host` by default, `--init`, `--ulimit memlock=-1`, `--stop-timeout 60`, `/dev/kfd`, `/dev/dri`, and podman group propagation (`--annotation run.oci.keep_original_groups=1`, or `--group-add <render/video>` on Docker). Binds `127.0.0.1:<port>` by default so keyless loopback admin routes work directly; `--lan` binds `0.0.0.0:<port>` and requires `RADIANCE_API_KEY` (passed via `-e RADIANCE_API_KEY`, never embedded in YAML/argv) unless `--allow-keyless-lan` is set.
 
-### TLS / HTTPS Reverse Proxy (`--network llama-paddock`)
+### TLS / HTTPS Reverse Proxy (`llama-handler reverse-proxy` & `--network llama-paddock`)
 
-For TLS-terminated access (both `localhost` and remote LAN/VPN clients) with Bearer authentication, blocked admin routes, unified active-engine `/v1/*` routing, and fail-fast HTTP `503` responses when a backend container is stopped, set `network: llama-paddock` in `models-config.yaml` (or pass `--network llama-paddock` / `LLAMA_HANDLER_NETWORK=llama-paddock`) and deploy the bundled Caddy proxy stack. See [ops/llm-proxy/README.md](../ops/llm-proxy/README.md) for Quadlet setup, CA trust, verification, and key rotation.
+For TLS-terminated access (both `localhost` and remote LAN/VPN clients) with Bearer authentication, blocked admin routes, unified active-engine `/v1/*` routing, and fail-fast HTTP `503` responses when a backend container is stopped, set `network: llama-paddock` in `models-config.yaml` (or pass `--network llama-paddock` / `LLAMA_HANDLER_NETWORK=llama-paddock`) and run `llama-handler reverse-proxy init|start|export-ca|verify`. See [docs/reverse-proxy.md](reverse-proxy.md) for setup, CA trust, verification, and key rotation.
 
 ### Model & Parallelism Commands
 
@@ -136,6 +136,7 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 | `images.py` | OCI image reference parsing, local digest inspection, and OCI Distribution v2 latest version-tag resolution & pulling |
 | `hf.py` | `hf` / `huggingface-cli` auth check, detached & managed background downloads (`models add`, deduplication, active-job tracking, and deferred atomic config updates on completion) |
 | `metrics/` | Package: `records.py`, `identity.py`, `containers.py`, `redact.py`, `llama_logs.py`, `radiance_logs.py`, `parquet.py`, and `__init__.py` (`collect_metrics`) |
+| `reverse_proxy/` | First-class Caddy TLS reverse-proxy CLI (`core.py`, `cli.py`) and bundled `assets/` (`Caddyfile`, `caddy-llm.container`, `compose.yaml`, `proxy.env.example`) |
 | `_entry.py` | Lightweight CLI entrypoint with fast `_complete` dispatch bypassing heavy imports |
 | `completion.py` | Dynamic Bash/Zsh/Fish tab-completion engine, engine-filtered model lookup, live sysfs hardware completion, `completion install`, and `$PATH` collision-checked `lha` alias |
 | `version.py` | Variant A git/build-time ISO-8601 commit provenance formatter for `--version` / `version --json` |

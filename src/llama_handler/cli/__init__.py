@@ -31,6 +31,7 @@ from llama_handler.cli.models import (
     cmd_unload,
 )
 from llama_handler.completion import cmd_completion
+from llama_handler.reverse_proxy import cmd_reverse_proxy
 
 __all__ = [
     "build_parser",
@@ -49,6 +50,7 @@ __all__ = [
     "cmd_reload",
     "cmd_remove",
     "cmd_restart",
+    "cmd_reverse_proxy",
     "cmd_start",
     "cmd_status",
     "cmd_stop",

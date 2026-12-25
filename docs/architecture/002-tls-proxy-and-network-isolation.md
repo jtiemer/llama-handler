@@ -1,6 +1,6 @@
 # ADR-002: Caddy TLS Reverse Proxy, `llama-paddock` Isolation & Unified `/v1/*` Active-Engine Routing
 
-- **Status**: Implemented (Epic [#58](https://github.com/jtiemer/llama-handler/issues/58), [#115](https://github.com/jtiemer/llama-handler/issues/115)–[#118](https://github.com/jtiemer/llama-handler/issues/118), [#124](https://github.com/jtiemer/llama-handler/issues/124))
+- **Status**: Implemented (Epic [#58](https://github.com/jtiemer/llama-handler/issues/58), [#115](https://github.com/jtiemer/llama-handler/issues/115)–[#118](https://github.com/jtiemer/llama-handler/issues/118), [#124](https://github.com/jtiemer/llama-handler/issues/124), [#133](https://github.com/jtiemer/llama-handler/issues/133))
 - **Date**: 2026-12-25
 
 ---
@@ -24,8 +24,10 @@ HTTP on `127.0.0.1:8080`. Exposing inference APIs to local agent tools, LAN mach
 
 1. **Decoupled, always-on Caddy proxy on user-defined network `llama-paddock`**:
    - Caddy (`docker.io/library/caddy:2.11.9-alpine`, pinned in `ci-tools.env` aligned with `jtiemer/perfectly-good-fuseki`)
-     runs independently via a rootless Podman Quadlet (`caddy-llm.service` + `loginctl enable-linger`) or standalone
-     `ops/llm-proxy/compose.yaml`, attached to a user-defined bridge network **`llama-paddock`** (`dns_enabled=true`).
+     is bundled inside `src/llama_handler/reverse_proxy/` and managed via `llama-handler reverse-proxy`
+     (`init`, `start`, `stop`, `restart`, `status`, `export-ca`, `validate`, `verify`). It runs independently via a
+     rootless Podman Quadlet (`caddy-llm.service` + `loginctl enable-linger`) or direct container fallback, attached
+     to a user-defined bridge network **`llama-paddock`** (`dns_enabled=true`).
    - `llama-handler` keeps managing GPU containers directly in Python (`--network llama-paddock` / `network: llama-paddock`
      in `models-config.yaml`) rather than delegating GPU container lifecycle to `podman-compose` (which struggles with
      mutually-exclusive engine swaps, live busy-checks, `run.oci.keep_original_groups=1`, `ulimit memlock=-1`, and
@@ -49,8 +51,9 @@ HTTP on `127.0.0.1:8080`. Exposing inference APIs to local agent tools, LAN mach
      `502`/`503`/`504` and returns HTTP `503` with `Retry-After: 5` and `code: "resource_unavailable"` in `<30 ms`).
 4. **Rootless port `:8443` + strict public-only CA trust**:
    - Defaults to `:8443` (works under rootless Podman's `ip_unprivileged_port_start=1024`; optional `:443` via sysctl).
-   - `export-ca.sh` exports **only** `/data/caddy/pki/authorities/local/root.crt` (explicitly rejecting any private key)
-     and builds a combined system+Caddy bundle so Node/Bun/Python/`curl` verify TLS without `-k`/`--insecure`.
+   - `llama-handler reverse-proxy export-ca` exports **only** `/data/caddy/pki/authorities/local/root.crt`
+     (explicitly rejecting any private key) and builds a combined system+Caddy bundle so Node/Bun/Python/`curl`
+     verify TLS without `-k`/`--insecure`.
 5. **Web UI Service Worker isolation**:
    - `llama-handler open` separates loopback origins (`http://127.0.0.1:8080/` for llama.cpp vs `http://localhost:8080/`
      for Radiance), and `llama.no_webui: true` (`--no-webui`) disables `llama-server`'s Svelte Service Worker when using
