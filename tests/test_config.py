@@ -702,3 +702,86 @@ models:
     check = inspect_target_models(cfg, "llama-rocm")
     assert [m.display_id for m in check.missing] == ["vlm-missing-mmproj (mmproj)"]
     assert {a.display_id for a in check.available} == {"vlm-disabled", "vlm-auto", "vlm-explicit"}
+
+
+def test_radiance_host_pool_budget_warnings_and_container_ram(tmp_path: Path, capsys):
+    """Warn when host-pool-mib exceeds memory.host-mib and align container RAM with explicit host-mib."""
+    from dataclasses import replace
+
+    from llama_handler.config import (
+        build_radiance_doc,
+        check_radiance_host_pool_warnings,
+        get_radiance_container_ram_mib,
+    )
+
+    hf_cache = tmp_path / "hf"
+    rad_file = hf_cache / "hub" / "models--StillDeadcode--m5n" / "snapshots" / "abc" / "m5n.rad"
+    rad_file.parent.mkdir(parents=True)
+    rad_file.write_bytes(b"rad")
+
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    cfg_path = tmp_path / "models-config.yaml"
+    cfg_path.write_text(
+        f"""
+version: 1
+hardware:
+  min_vram_free_mib: 2048
+  min_ram_free_mib: 16384
+  max_llm_ram_mib: 32768
+paths:
+  hf_cache: {hf_cache}
+  radiance_config: {rad_cfg}
+models:
+  mistral-5-nano:
+    engines: [radiance]
+    radiance:
+      id: mistral-5-nano
+      model: hf:StillDeadcode/m5n:m5n.rad
+      placement: expert_tiered
+      host-pool-mib: 38912
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_master_config(cfg_path, hardware_override="r9700")
+    cfg.hardware = replace(cfg.hardware, ram_mib=65536)
+    doc = build_radiance_doc(cfg)
+    warnings = check_radiance_host_pool_warnings(doc, cfg)
+    assert len(warnings) == 1
+    assert "38912" in warnings[0] and "32768" in warnings[0]
+    assert get_radiance_container_ram_mib(cfg) == 32768
+
+    # Rendering emits the warning to stderr.
+    render_radiance_yaml(cfg, force=True)
+    assert "host-pool-mib=38912 MiB" in capsys.readouterr().err
+
+    # Explicit radiance.memory.host-mib raises both Radiance budget and container RAM cap.
+    cfg_path.write_text(
+        f"""
+version: 1
+hardware:
+  min_vram_free_mib: 2048
+  min_ram_free_mib: 12288
+  max_llm_ram_mib: 32768
+paths:
+  hf_cache: {hf_cache}
+  radiance_config: {rad_cfg}
+radiance:
+  memory:
+    host-mib: 49152
+models:
+  mistral-5-nano:
+    engines: [radiance]
+    radiance:
+      id: mistral-5-nano
+      model: hf:StillDeadcode/m5n:m5n.rad
+      placement: expert_tiered
+      host-pool-mib: 38912
+""",
+        encoding="utf-8",
+    )
+    cfg2 = load_master_config(cfg_path, hardware_override="r9700")
+    cfg2.hardware = replace(cfg2.hardware, ram_mib=65536)
+    doc2 = build_radiance_doc(cfg2)
+    assert check_radiance_host_pool_warnings(doc2, cfg2) == []
+    assert get_radiance_container_ram_mib(cfg2) == 49152

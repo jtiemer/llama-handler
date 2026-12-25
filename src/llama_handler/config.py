@@ -1325,6 +1325,79 @@ def build_radiance_doc(
     return doc
 
 
+def get_radiance_container_ram_mib(cfg: MasterConfig) -> int | None:
+    """Return effective container `--memory` limit for Radiance, honoring explicit `radiance.memory.host-mib`.
+
+    If `radiance.memory.host-mib` (or its active hardware profile override) is set higher than
+    `hardware.max_llm_ram_mib`, raise the Radiance container cgroup cap to at least `host-mib`
+    so large `expert_tiered` models (e.g. Mistral 5 Nano) are not silently OOM-killed by a lower
+    global cap.
+    """
+    eff_ram = cfg.memory_reserves.effective_container_ram_mib(cfg.hardware.ram_mib)
+    if eff_ram is None:
+        return None
+    rad_cfg = cfg.raw.get("radiance")
+    if not isinstance(rad_cfg, dict):
+        return eff_ram
+    memory = _merge_profile_overrides(
+        dict(rad_cfg.get("memory") or {}),
+        rad_cfg.get("profiles"),
+        cfg.hardware.name,
+    )
+    explicit_host = memory.get("host-mib")
+    if isinstance(explicit_host, int | float) and not isinstance(explicit_host, bool) and explicit_host > 0:
+        return max(eff_ram, int(explicit_host))
+    return eff_ram
+
+
+def check_radiance_host_pool_warnings(doc: dict[str, Any], cfg: MasterConfig) -> list[str]:
+    """Return actionable warnings when a Radiance model's `host-pool-mib` exceeds configured host RAM."""
+    warnings: list[str] = []
+    models = doc.get("models")
+    if not isinstance(models, dict):
+        return warnings
+
+    raw_mem = doc.get("memory")
+    memory: dict[str, Any] = raw_mem if isinstance(raw_mem, dict) else {}
+    host_mib_raw = memory.get("host-mib")
+    host_mib = (
+        int(host_mib_raw)
+        if isinstance(host_mib_raw, int | float) and not isinstance(host_mib_raw, bool) and host_mib_raw > 0
+        else None
+    )
+    headroom_raw = memory.get("host-headroom-mib")
+    headroom_mib = (
+        int(headroom_raw)
+        if isinstance(headroom_raw, int | float) and not isinstance(headroom_raw, bool) and headroom_raw > 0
+        else 0
+    )
+
+    for model_id, m_opts in models.items():
+        if not isinstance(m_opts, dict):
+            continue
+        pool_raw = m_opts.get("host-pool-mib")
+        if not isinstance(pool_raw, int | float) or isinstance(pool_raw, bool) or pool_raw <= 0:
+            continue
+        pool_mib = int(pool_raw)
+        if host_mib is not None and pool_mib > host_mib:
+            warnings.append(
+                f"Radiance model '{model_id}' requests host-pool-mib={pool_mib} MiB, which exceeds "
+                f"memory.host-mib={host_mib} MiB. Raise hardware.max_llm_ram_mib (or set null) / "
+                "radiance.memory.host-mib, or reduce host-pool-mib with `weights-disk-tier: true`."
+            )
+        elif cfg.hardware.ram_mib is not None and headroom_mib > 0:
+            avail_mib = cfg.hardware.ram_mib - headroom_mib
+            if pool_mib > avail_mib:
+                warnings.append(
+                    f"Radiance model '{model_id}' requests host-pool-mib={pool_mib} MiB, which exceeds "
+                    f"available host RAM after headroom ({avail_mib} MiB = {cfg.hardware.ram_mib} MiB - "
+                    f"{headroom_mib} MiB). Lower hardware.min_ram_free_mib / "
+                    "radiance.memory.host-headroom-mib, or reduce host-pool-mib with "
+                    "`weights-disk-tier: true`."
+                )
+    return warnings
+
+
 def render_radiance_yaml(
     cfg: MasterConfig,
     *,
@@ -1355,6 +1428,8 @@ def render_radiance_yaml(
         missing_out.extend(missing_local)
     if warn_missing:
         _warn_missing_models(missing_local, cfg.hf_cache)
+    for warning in check_radiance_host_pool_warnings(doc, cfg):
+        print(f"Warning: {warning}", file=sys.stderr)
 
     rendered_yaml = yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
     tmpl = _load_template("radiance.yaml.j2")

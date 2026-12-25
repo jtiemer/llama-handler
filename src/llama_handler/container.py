@@ -23,6 +23,7 @@ from llama_handler.common import (
 from llama_handler.config import (
     MasterConfig,
     bundled_data_path,
+    get_radiance_container_ram_mib,
     get_radiance_image,
     get_radiance_seccomp,
     resolve_seccomp_opt,
@@ -554,7 +555,7 @@ def build_radiance_create_cmd(
 
     eff_mem = memory_limit_mib
     if eff_mem is None and cfg is not None:
-        eff_mem = cfg.memory_reserves.effective_container_ram_mib(cfg.hardware.ram_mib)
+        eff_mem = get_radiance_container_ram_mib(cfg)
     if eff_mem is not None and eff_mem > 0:
         cmd.extend(["--memory", f"{eff_mem}m"])
 

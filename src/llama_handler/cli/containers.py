@@ -134,7 +134,7 @@ def _do_create(
 
     if tcfg["engine"] == "radiance":
         hw = cfg.hardware if cfg else detect_hardware(hw_override)
-        mem_limit_mib = _effective_mem_limit_mib(args, cfg, hw)
+        mem_limit_mib = _effective_mem_limit_mib(args, cfg, hw, engine="radiance")
         cmd = build_radiance_create_cmd(
             port=args.port,
             hf_cache=cfg.hf_cache if cfg else Path(args.hf_cache),

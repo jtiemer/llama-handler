@@ -21,6 +21,7 @@ from llama_handler.config import (
     MasterConfig,
     MissingModel,
     format_models_add_command,
+    get_radiance_container_ram_mib,
     has_memory_reserves_configured,
     inspect_all_models,
     inspect_target_models,
@@ -517,11 +518,15 @@ def _effective_mem_limit_mib(
     args: argparse.Namespace,
     cfg: MasterConfig | None,
     hw: Any,
+    *,
+    engine: str | None = None,
 ) -> int | None:
     max_ram_gb = getattr(args, "max_ram_gb", None)
     if max_ram_gb is not None:
         return None if max_ram_gb <= 0 else round(max_ram_gb * 1024)
     if cfg is not None:
+        if engine == "radiance":
+            return get_radiance_container_ram_mib(cfg)
         return cfg.memory_reserves.effective_container_ram_mib(hw.ram_mib)
     return MemoryReserves().effective_container_ram_mib(hw.ram_mib)
 

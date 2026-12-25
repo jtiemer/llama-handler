@@ -164,3 +164,40 @@ models:
       preset_name: unsloth/Qwen3-0.6B-GGUF:Q4_K_M
       hf-repo: unsloth/Qwen3-0.6B-GGUF:Q4_K_M
       ctx-size: 16384
+
+  # Large host-tiered Radiance model (Mistral 5 Nano 95B-A7B, 55.16 GiB, Radiance 2.11+):
+  # On 1x R9700 (32 GiB VRAM, 64 GiB RAM), `host-pool-mib: 38912` needs ~44 GiB host RAM.
+  # Either raise `hardware.max_llm_ram_mib` (or `radiance.memory.host-mib`) >= 49152 and
+  # lower `hardware.min_ram_free_mib` to 8192-12288, OR reduce `host-pool-mib` (e.g. 24576)
+  # and set `weights-disk-tier: true` to stay within a 32 GiB RAM cap.
+  mistral-5-nano:
+    description: "Mistral 5 Nano 95B-A7B IQ8R-RTN (.rad) on Radiance"
+    engines: [radiance]
+    enabled: false
+    radiance:
+      id: mistral-5-nano
+      model: hf:StillDeadcode/mistral-5-nano-iq8r-rtn:mistral-5-nano-iq8r-rtn.rad
+      tp: 1
+      placement: expert_tiered
+      host-pool-mib: 38912
+      kv-cache-dtype: fp8
+      vision-tower-placement: ram
+      embedding-placement: ram
+      max-model-len: 1048576
+      max-num-batched-tokens: 8192
+      prefill-span: 4
+      prefill-span-min: 0
+      prefill-span-pass: step
+      prefill-span-first: "on"
+      prefill-tail-snapshot: "off"
+      checkpoint-dtype: bf16
+      num-speculative-tokens: 7
+      draft-coupling: "on"
+      draft-verify: traversal
+      draft-window: fixed
+      draft-depth: adaptive
+      draft-depth-stop: 0.90
+      draft-depth-lag: 1
+      draft-depth-load: "on"
+      draft-depth-load-from: 4
+      draft-hybrid: "on"
