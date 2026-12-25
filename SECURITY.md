@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are released as SemVer patch/minor updates on the current release line (`0.3.x`).
+Security fixes are released as SemVer patch/minor updates on the current release line (`0.4.x`).
 
 | Release Line | Supported |
 | :--- | :--- |
-| Latest minor release (`0.3.x`) | Yes |
-| Older minor releases (`< 0.3.0`) | No — upgrade to the latest release |
+| Latest minor release (`0.4.x`) | Yes |
+| Older minor releases (`< 0.4.0`) | No — upgrade to the latest release |
 
 ## Supply-Chain & Release Verification
 
