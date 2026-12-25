@@ -97,5 +97,5 @@ Before opening a pull request into `main`, verify locally:
    ```
 
 Pull requests into `main` enforce **Secret scan (gitleaks)**, **Trivy vulnerability & misconfig scan**, **Lint,
-Typecheck & Test** across Python 3.10 / 3.12 / 3.14 (including version metadata parity), and **Arch Linux PKGBUILD &
+Typecheck & Test** across Python 3.12 / 3.13 / 3.14 (including version metadata parity), and **Arch Linux PKGBUILD &
 namcap check**.

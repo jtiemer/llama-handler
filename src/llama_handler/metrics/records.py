@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 SCHEMA_VERSION = "1"
@@ -29,7 +29,7 @@ def parse_rfc3339_utc(raw: str) -> datetime | None:
     tz = "+00:00" if m.group("tz") == "Z" else m.group("tz")
     iso = f"{m.group('date')}T{m.group('time')}.{frac}{tz}"
     try:
-        return datetime.fromisoformat(iso).astimezone(timezone.utc)
+        return datetime.fromisoformat(iso).astimezone(UTC)
     except ValueError:
         return None
 
@@ -212,7 +212,7 @@ def compute_request_overlaps(records: list[MetricRecord]) -> None:
         return
 
     # Sort by start time for fast sweep.
-    reqs.sort(key=lambda r: (r.started_at_utc or datetime.min.replace(tzinfo=timezone.utc), r.request_id))
+    reqs.sort(key=lambda r: (r.started_at_utc or datetime.min.replace(tzinfo=UTC), r.request_id))
 
     for i, cur in enumerate(reqs):
         s_i = cur.started_at_utc

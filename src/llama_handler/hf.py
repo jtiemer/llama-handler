@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -232,7 +232,7 @@ def start_managed_hf_download(
     slug = _job_slug(repo, norm_inc, revision)
     log_path = cache_root / f"{slug}.download.log"
     state_path = _state_dir(cache_root) / f"{slug}.json"
-    started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    started_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     state_data: dict[str, Any] = {
         "pid": 0,
@@ -358,7 +358,7 @@ def run_download_worker(state_path: Path) -> int:
 
     print(f"[llama-handler] Starting download: {' '.join(cmd)}", flush=True)
     res = subprocess.run(cmd, check=False)
-    finished_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    finished_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     state["returncode"] = res.returncode
     state["finished_at"] = finished_at
 

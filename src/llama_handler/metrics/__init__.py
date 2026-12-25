@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -83,7 +83,7 @@ def collect_metrics(
     # Ensure pyarrow is installed up front before doing container I/O.
     _require_pyarrow()
 
-    collected_at = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    collected_at = (now_utc or datetime.now(UTC)).astimezone(UTC)
     out_dir = (metrics_dir or Path(DEFAULT_METRICS_DIR)).expanduser().resolve()
     rt = get_runtime()
 
@@ -198,7 +198,7 @@ def collect_metrics(
     # Sort consolidated rows chronologically by stopped_at_utc.
     all_kept.sort(
         key=lambda r: (
-            r.stopped_at_utc or datetime.min.replace(tzinfo=timezone.utc),
+            r.stopped_at_utc or datetime.min.replace(tzinfo=UTC),
             r.target,
             r.request_id,
         )

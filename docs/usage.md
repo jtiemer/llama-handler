@@ -150,4 +150,4 @@ Auto-detect whether `llama.cpp` or `Radiance` is answering on `--host:--port` (f
 
 - **`0.x.y` (pre-1.0):** `0.MINOR.0` marks feature releases; `0.MINOR.PATCH` marks backwards-compatible bug fixes. See [CHANGELOG.md](../CHANGELOG.md).
 - **`1.0.0+`:** once the CLI and `models-config.yaml` schema are declared stable, breaking changes require a major version bump.
-- **Version parity & supply-chain verification:** CI verifies `.cz.toml == pyproject.toml == llama_handler.__version__` on every PR. Tagged releases (`vX.Y.Z`) pass a full Python compatibility matrix gate (`3.10`, `3.12`, `3.14`) before publishing wheels, sdists, source tarballs, Arch `.pkg.tar.zst` packages, CycloneDX SBOMs, and SLSA build provenance attestations (see [SECURITY.md](../SECURITY.md)).
+- **Version parity & supply-chain verification:** CI verifies `.cz.toml == pyproject.toml == llama_handler.__version__` on every PR. Tagged releases (`vX.Y.Z`) pass a full Python compatibility matrix gate (`3.12`, `3.13`, `3.14`) before publishing wheels, sdists, source tarballs, Arch `.pkg.tar.zst` packages, CycloneDX SBOMs, and SLSA build provenance attestations (see [SECURITY.md](../SECURITY.md)).

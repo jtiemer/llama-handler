@@ -21,7 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -526,7 +526,7 @@ def test_multi_config_set_isolates_workspaces(tmp_path: Path, monkeypatch: pytes
 def test_metrics_bench_window_validation_and_error_row_sorting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    now = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 13, 12, 0, 0, tzinfo=UTC)
     with pytest.raises(ValueError, match="invalid metrics window"):
         metrics_bench.collect_window_metrics(
             target="radiance",
@@ -966,7 +966,7 @@ def test_find_and_repair_session_file_handles_dangling_tool_calls_and_truncation
     info = pi_runner.repair_session_file(sess)
     assert info["truncated_lines"] == 1
     assert info["repaired_tool_calls"] == ["call-hung"]
-    assert info["start_utc"] == datetime(2026, 12, 13, 21, 42, 32, 183000, tzinfo=timezone.utc)
+    assert info["start_utc"] == datetime(2026, 12, 13, 21, 42, 32, 183000, tzinfo=UTC)
 
     repaired_lines = [json.loads(line) for line in sess.read_text(encoding="utf-8").splitlines()]
     assert len(repaired_lines) == 5

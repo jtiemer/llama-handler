@@ -11,7 +11,7 @@ pkgbase = llama-handler-git
 	makedepends = python-installer
 	makedepends = python-wheel
 	makedepends = python-hatchling
-	depends = python>=3.10
+	depends = python>=3.12
 	depends = python-yaml
 	depends = python-jinja
 	depends = podman

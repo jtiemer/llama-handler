@@ -17,7 +17,7 @@ the filename marks provenance.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +42,8 @@ from llama_handler.metrics import (
 def _as_utc(dt: datetime) -> datetime:
     """Normalize a datetime to aware UTC (naive values are assumed UTC)."""
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _read_text_if_exists(path: Path | None) -> str | None:
@@ -73,7 +73,7 @@ def collect_window_metrics(
     Raises `SystemExit` when the target container does not exist or pyarrow is
     missing (both mirror `llama-handler metrics` failure behavior).
     """
-    collected_at = _as_utc(now_utc or datetime.now(timezone.utc))
+    collected_at = _as_utc(now_utc or datetime.now(UTC))
     start_utc, end_utc = _as_utc(start_utc), _as_utc(end_utc)
     if start_utc > end_utc:
         raise ValueError(
@@ -160,7 +160,7 @@ def collect_window_metrics(
     for rec in kept:
         rec.config_hash = cfg_hash
 
-    min_utc = datetime.min.replace(tzinfo=timezone.utc)
+    min_utc = datetime.min.replace(tzinfo=UTC)
     kept.sort(
         key=lambda r: (
             _as_utc(r.stopped_at_utc or r.started_at_utc)

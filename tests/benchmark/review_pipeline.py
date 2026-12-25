@@ -20,7 +20,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 #: Fixed benchmark author persona (issue #63).
@@ -803,7 +803,7 @@ STARTER_REFERENCES_BIB = """\
 
 
 def starter_main_qmd(paper_name: str, *, date_str: str | None = None) -> str:
-    today = date_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = date_str or datetime.now(UTC).strftime("%Y-%m-%d")
     return f"""\
 ---
 title: "Critical Reassessment of {paper_name}"

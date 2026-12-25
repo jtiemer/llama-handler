@@ -8,7 +8,7 @@ one place. Placeholders are filled by the orchestrator at setup time.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .config import ConfigSet
 from .review_pipeline import DEFAULT_AFFILIATION, DEFAULT_AUTHOR
@@ -160,7 +160,7 @@ def agents_md_review(
     worktree_root: str = "benchmark/wt",
     date_str: str | None = None,
 ) -> str:
-    today = date_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = date_str or datetime.now(UTC).strftime("%Y-%m-%d")
     return f"""\
 # AGENTS.md — arXiv working-paper review benchmark rules (MANDATORY)
 
