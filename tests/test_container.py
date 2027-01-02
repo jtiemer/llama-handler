@@ -549,3 +549,120 @@ def test_get_container_network_precedence_and_radiance_host(tmp_path: Path, monk
 
     doc_bridge = build_radiance_doc(cfg, port=8080, lan=False, container_network="llama-paddock")
     assert doc_bridge["server"]["host"] == "0.0.0.0"  # noqa: S104 - isolated container namespace
+
+
+def test_radiance_pcie_link_width_mask_mounts(tmp_path: Path, monkeypatch):
+    """Optional radiance.pcie_link_width_mask adds read-only --mount flags for existing sysfs hops."""
+    from llama_handler.config import load_master_config
+
+    cfg_path = tmp_path / "models-config.yaml"
+    hop_path = "/sys/devices/pci0000:00/0000:00:01.2/max_link_width"
+    cfg_path.write_text(
+        "version: 1\n"
+        "hardware:\n"
+        "  profile: r9700\n"
+        "radiance:\n"
+        "  pcie_link_width_mask:\n"
+        "    width: 16\n"
+        "    sysfs_paths:\n"
+        f"      - {hop_path}\n"
+        "models: {}\n",
+        encoding="utf-8",
+    )
+    cfg = load_master_config(cfg_path, hf_cache_override=str(tmp_path))
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    rad_cfg.parent.mkdir(parents=True, exist_ok=True)
+    rad_cfg.write_text("models: {}\n", encoding="utf-8")
+
+    orig_exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self: True if str(self) == hop_path else orig_exists(self))
+    monkeypatch.setenv("RADIANCE_API_KEY", "test-key")
+
+    cmd = container.build_radiance_create_cmd(
+        port=8080,
+        hf_cache=tmp_path,
+        radiance_config=rad_cfg,
+        runtime="podman",
+        cfg=cfg,
+    )
+    mask_file = rad_cfg.parent / "pcie_max_link_width_16"
+    assert mask_file.read_text(encoding="utf-8") == "16\n"
+    assert "--mount" in cmd
+    assert f"type=bind,source={mask_file},destination={hop_path},ro=true" in cmd
+
+
+def test_radiance_pcie_link_width_mask_dry_run_and_validation(tmp_path: Path, monkeypatch):
+    """dry_run avoids writing the mask file, while invalid width or sysfs path fails fast."""
+    import pytest
+
+    from llama_handler.config import load_master_config
+
+    hop_path = "/sys/devices/pci0000:00/0000:00:01.2/max_link_width"
+    rad_cfg = tmp_path / "generated" / "radiance.yaml"
+    rad_cfg.parent.mkdir(parents=True, exist_ok=True)
+    rad_cfg.write_text("models: {}\n", encoding="utf-8")
+    monkeypatch.setenv("RADIANCE_API_KEY", "test-key")
+    orig_exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self: True if str(self) == hop_path else orig_exists(self))
+
+    # dry_run emits --mount without creating the mask file on disk
+    cfg_dry = tmp_path / "dry.yaml"
+    cfg_dry.write_text(
+        "version: 1\n"
+        "hardware:\n  profile: r9700\n"
+        "radiance:\n  pcie_link_width_mask:\n    width: 16\n    sysfs_paths:\n"
+        f"      - {hop_path}\n"
+        "models: {}\n",
+        encoding="utf-8",
+    )
+    cmd = container.build_radiance_create_cmd(
+        port=8080,
+        hf_cache=tmp_path,
+        radiance_config=rad_cfg,
+        runtime="podman",
+        cfg=load_master_config(cfg_dry, hf_cache_override=str(tmp_path)),
+        dry_run=True,
+    )
+    mask_file = rad_cfg.parent / "pcie_max_link_width_16"
+    assert not mask_file.exists()
+    assert f"type=bind,source={mask_file},destination={hop_path},ro=true" in cmd
+
+    # Invalid width (boolean or non-positive) fails fast
+    cfg_bad_width = tmp_path / "bad_width.yaml"
+    cfg_bad_width.write_text(
+        "version: 1\n"
+        "hardware:\n  profile: r9700\n"
+        "radiance:\n  pcie_link_width_mask:\n    width: 0\n    sysfs_paths:\n"
+        f"      - {hop_path}\n"
+        "models: {}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit):
+        container.build_radiance_create_cmd(
+            port=8080,
+            hf_cache=tmp_path,
+            radiance_config=rad_cfg,
+            runtime="podman",
+            cfg=load_master_config(cfg_bad_width, hf_cache_override=str(tmp_path)),
+            dry_run=True,
+        )
+
+    # Invalid sysfs path outside /sys/devices/.../max_link_width fails fast
+    cfg_bad_path = tmp_path / "bad_path.yaml"
+    cfg_bad_path.write_text(
+        "version: 1\n"
+        "hardware:\n  profile: r9700\n"
+        "radiance:\n  pcie_link_width_mask:\n    width: 16\n    sysfs_paths:\n"
+        "      - /etc/passwd\n"
+        "models: {}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit):
+        container.build_radiance_create_cmd(
+            port=8080,
+            hf_cache=tmp_path,
+            radiance_config=rad_cfg,
+            runtime="podman",
+            cfg=load_master_config(cfg_bad_path, hf_cache_override=str(tmp_path)),
+            dry_run=True,
+        )
