@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -34,6 +35,13 @@ from llama_handler.engines import (
     get_radiance_api_key,
 )
 from llama_handler.hardware import HardwareProfile
+from llama_handler.lifecycle import (
+    container_log_command,
+    lifecycle_stop,
+    quadlet_create_command,
+    quadlet_info,
+    quadlet_unit_exists,
+)
 
 _RUNTIME_OVERRIDE: str | None = None
 
@@ -88,22 +96,69 @@ def image_name_from_info(info: dict[str, Any], fallback: str) -> str:
     return str(img) if img else fallback
 
 
+def _missing_container_error(output: str) -> bool:
+    output = output.lower()
+    return (
+        "no such container" in output
+        or "no such object" in output
+        or ("container" in output and ("does not exist" in output or "not found" in output))
+    )
+
+
 def container_exists(name: str) -> bool:
     rt = get_runtime()
-    if rt == "podman":
-        res = run_cmd([rt, "container", "exists", name], capture=True, check=False)
-    else:
-        res = run_cmd([rt, "container", "inspect", name], capture=True, check=False)
-    return res.returncode == 0
+    if rt == "podman" and quadlet_unit_exists(name):
+        return True
+    cmd = [rt, "container", "exists" if rt == "podman" else "inspect", name]
+    res = run_cmd(cmd, capture=True, check=False)
+    if res is None:
+        return False
+    returncode = getattr(res, "returncode", 1)
+    if returncode is None:
+        returncode = 1
+    if returncode == 0:
+        return True
+    output = ((getattr(res, "stdout", "") or "") + (getattr(res, "stderr", "") or "")).strip()
+    if (returncode == 1 and not output) or (returncode in {1, 125} and _missing_container_error(output)):
+        return False
+    raise subprocess.CalledProcessError(
+        returncode,
+        cmd,
+        output=getattr(res, "stdout", "") or "",
+        stderr=getattr(res, "stderr", "") or "",
+    )
+
+
+def _inspect_container(name: str, runtime: str, *, allow_missing: bool) -> dict[str, Any] | None:
+    cmd = [runtime, "inspect", name]
+    res = run_cmd(cmd, capture=True, check=False)
+    if res.returncode != 0:
+        output = ((res.stdout or "") + (res.stderr or "")).lower()
+        if allow_missing and _missing_container_error(output):
+            return None
+        raise subprocess.CalledProcessError(
+            res.returncode,
+            cmd,
+            output=res.stdout or "",
+            stderr=res.stderr or "",
+        )
+    data = json.loads(res.stdout)
+    return data[0] if data else None
 
 
 def container_info(name: str) -> dict[str, Any] | None:
+    rt = get_runtime()
+    if rt == "podman" and quadlet_unit_exists(name):
+        info = _inspect_container(name, rt, allow_missing=True)
+        if info is None:
+            return quadlet_info(name, runner=run_cmd)
+        create_command = quadlet_create_command(name)
+        if create_command:
+            info.setdefault("Config", {})["CreateCommand"] = create_command
+        return info
     if not container_exists(name):
         return None
-    rt = get_runtime()
-    res = run_cmd([rt, "inspect", name], capture=True, check=True)
-    data = json.loads(res.stdout)
-    return data[0] if data else None
+    return _inspect_container(name, rt, allow_missing=False)
 
 
 def host_ports_from_info(info: dict[str, Any]) -> list[int]:
@@ -137,7 +192,11 @@ def host_ports_from_info(info: dict[str, Any]) -> list[int]:
 
 def print_container_logs(name: str, tail: int = 30) -> None:
     rt = get_runtime()
-    res = run_cmd([rt, "logs", "--tail", str(tail), name], capture=True, check=False)
+    res = run_cmd(
+        container_log_command(name, runtime=rt, tail=tail, runner=run_cmd),
+        capture=True,
+        check=False,
+    )
     out = ((res.stdout or "") + (res.stderr or "")).strip()
     if out:
         print(f"--- last {tail} log lines of '{name}' ---", file=sys.stderr)
@@ -313,7 +372,7 @@ def stop_other_running_targets(
             )
         else:
             print(f"Stopping idle container '{cname}' ({other_target}) before starting '{desired_target}'...")
-        run_cmd([rt, "stop", cname])
+        lifecycle_stop(cname, runtime=rt, runner=run_cmd)
 
 
 def rewrite_create_command(
@@ -500,6 +559,7 @@ def build_radiance_create_cmd(
     start: bool = True,
     image_override: str | None = None,
     network: str | None = None,
+    dry_run: bool = False,
 ) -> list[str]:
     """Build `<runtime> run -d ...` (or `create ...` when `start=False`) argv for `radiance`.
 
@@ -607,6 +667,43 @@ def build_radiance_create_cmd(
     # os.replace() updates remain visible to live /admin/reload without container restart.
     # Mount bundled chat templates read-only at /chat-templates.
     # Keep HF_HUB_OFFLINE=1 so Radiance never downloads weights internally.
+    # Optional read-only sysfs PCIe max_link_width mask for asymmetric-link boards
+    # (prevents rad_rank_cards() from inverting VRAM-balancing expert-split onto a display x16 card).
+    pcie_mounts: list[str] = []
+    if cfg is not None:
+        rad_sec = cfg.raw.get("radiance")
+        mask_cfg = rad_sec.get("pcie_link_width_mask") if isinstance(rad_sec, dict) else None
+        if isinstance(mask_cfg, dict):
+            raw_paths = mask_cfg.get("sysfs_paths") or []
+            if isinstance(raw_paths, list) and raw_paths:
+                raw_width = mask_cfg.get("width", 16)
+                if isinstance(raw_width, bool) or not isinstance(raw_width, int) or raw_width <= 0:
+                    die(
+                        f"invalid radiance.pcie_link_width_mask.width: "
+                        f"{raw_width!r} (expected positive integer)"
+                    )
+                mask_file = rad_cfg_resolved.parent / f"pcie_max_link_width_{raw_width}"
+                if not dry_run:
+                    rad_cfg_resolved.parent.mkdir(parents=True, exist_ok=True)
+                    mask_file.write_text(f"{raw_width}\n", encoding="utf-8")
+                for raw_dest in raw_paths:
+                    dest = str(raw_dest).strip()
+                    if not (dest.startswith("/sys/devices/") and dest.endswith("/max_link_width")):
+                        die(
+                            f"invalid radiance.pcie_link_width_mask.sysfs_paths entry {dest!r} "
+                            "(must start with '/sys/devices/' and end with '/max_link_width')"
+                        )
+                    if not Path(dest).exists():
+                        print(
+                            f"Warning: radiance.pcie_link_width_mask: "
+                            f"skipping missing host sysfs path {dest}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    pcie_mounts.extend(
+                        ["--mount", f"type=bind,source={mask_file},destination={dest},ro=true"]
+                    )
+
     cmd.extend(
         [
             "-e",
@@ -617,6 +714,7 @@ def build_radiance_create_cmd(
             f"{rad_cfg_dir}:/etc/radiance:ro",
             "-v",
             f"{data_dir}:/chat-templates:ro",
+            *pcie_mounts,
             image,
             "--config",
             rad_cfg_container_path,

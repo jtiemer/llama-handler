@@ -7,8 +7,8 @@ For dependencies, installation, and one-time Linux host tuning, see [setup.md](s
 
 | Platform | Runtime | Engines | Status |
 |---|---|---|---|
-| Linux (bare metal, Arch reference) | `podman` (rootless or rootful) | `llama-rocm`, `llama-vulkan`, `radiance` | **Supported** — preferred default |
-| Linux (bare metal) | `docker` | `llama-rocm`, `llama-vulkan`, `radiance` | **Supported** — auto-detected fallback (`--runtime docker` / `LLAMA_HANDLER_RUNTIME=docker`); uses `--group-add` instead of podman's `--annotation` and rebuilds on `update` (Docker lacks `CreateCommand`) |
+| Linux (bare metal, Arch reference) | `podman` (rootless or rootful) | `llama-rocm`, `llama-vulkan`, `radiance` | **Supported** — preferred default; automatically uses Quadlet with user systemd, otherwise direct Podman |
+| Linux (bare metal) | `docker` | `llama-rocm`, `llama-vulkan`, `radiance` | **Supported** — auto-detected fallback (`--runtime docker` / `LLAMA_HANDLER_RUNTIME=docker`); uses ordinary Docker containers, `--group-add` instead of podman's `--annotation`, and rebuilds on `update` (Docker lacks `CreateCommand`) |
 | Linux under WSL2 | `podman` / `docker` | `llama-vulkan` | Experimental (`/dev/dri` via Dozen); ROCm/Radiance untested |
 | macOS | podman machine / Docker Desktop | — | Not supported (no AMD GPU passthrough into Linux VM) |
 

@@ -55,6 +55,14 @@ from llama_handler.engines import (
 )
 from llama_handler.hardware import DEFAULT_MIN_VRAM_FREE_MIB, detect_hardware
 from llama_handler.images import pull_image_with_version_tag, short_image_id
+from llama_handler.lifecycle import (
+    container_log_command,
+    lifecycle_create,
+    lifecycle_remove,
+    lifecycle_restart,
+    lifecycle_start,
+    lifecycle_stop,
+)
 
 
 def _resolve_model_selector_for_target(args: argparse.Namespace, target: str, selector: str) -> str:
@@ -151,7 +159,7 @@ def _do_create(
         if not args.replace:
             die(f"container '{name}' already exists (use --replace or `update {target}`)")
         print(f"Removing existing container '{name}'...")
-        run_cmd([get_runtime(), "rm", "-f", name])
+        lifecycle_remove(name, runtime=get_runtime(), runner=run_cmd)
 
     if start and not dry_run:
         # Stop any other running engine container if idle; refuse with warning if busy.
@@ -177,6 +185,7 @@ def _do_create(
             start=start,
             image_override=image_override,
             network=container_network,
+            dry_run=dry_run,
         )
         image_label = image_override or get_radiance_image(cfg)
     else:
@@ -232,14 +241,30 @@ def _do_create(
 
     if not start:
         print(f"Creating '{name}' ({image_label}) in stopped state...")
-        run_cmd(cmd)
+        lifecycle_create(
+            cmd,
+            runtime=get_runtime(),
+            name=name,
+            image=image_label,
+            restart=getattr(args, "restart", None),
+            start=False,
+            runner=run_cmd,
+        )
         print(f"Updated '{name}' ({target}) in stopped state (run `llama-handler start {target}` to start).")
         return
 
     print(f"Creating and starting '{name}' ({image_label})...")
     wait_for_port_free("0.0.0.0" if getattr(args, "lan", False) else args.host, args.port)  # noqa: S104
     _activate_cpu_perf(cfg)
-    run_cmd(cmd)
+    lifecycle_create(
+        cmd,
+        runtime=get_runtime(),
+        name=name,
+        image=image_label,
+        restart=getattr(args, "restart", None),
+        start=start,
+        runner=run_cmd,
+    )
     _wait_healthy_or_die(name, args.host, args.port, timeout=_health_timeout_for(target, args))
     print(f"Container '{name}' ({target}) started on http://{args.host}:{args.port}")
     if tcfg["engine"] == "radiance" or not bool(getattr(args, "no_webui", False) or get_llama_no_webui(cfg)):
@@ -327,7 +352,7 @@ def _use_target(args: argparse.Namespace, target: str, *, check_missing: bool = 
     eff_port = (host_ports_from_info(info) or [args.port])[0]
     wait_for_port_free(args.host, eff_port)
     _activate_cpu_perf(cfg)
-    run_cmd([get_runtime(), "start", name])
+    lifecycle_start(name, runtime=get_runtime(), runner=run_cmd)
     _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
     _load_optional_model(args, target, eff_port)
@@ -377,7 +402,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     eff_port = (host_ports_from_info(info) or [args.port])[0]
     wait_for_port_free(args.host, eff_port)
     _activate_cpu_perf(cfg)
-    run_cmd([get_runtime(), "start", name])
+    lifecycle_start(name, runtime=get_runtime(), runner=run_cmd)
     _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Started '{name}' ({target}) on http://{args.host}:{eff_port}")
     _load_optional_model(args, target, eff_port)
@@ -397,7 +422,7 @@ def cmd_stop(args: argparse.Namespace) -> None:
             detail_str = "; ".join(busy.details) if busy.details else f"{busy.in_flight} active request(s)"
             print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
             die(f"refusing to stop busy container '{name}' (pass --force to stop anyway)")
-    run_cmd([get_runtime(), "stop", name])
+    lifecycle_stop(name, runtime=get_runtime(), runner=run_cmd)
     print(f"Stopped '{name}'")
     _restore_cpu_perf_if_idle()
 
@@ -426,7 +451,7 @@ def cmd_restart(args: argparse.Namespace) -> None:
             print(f"Warning: '{name}' is currently BUSY ({detail_str}).", file=sys.stderr)
             die(f"refusing to restart busy container '{name}' (pass --force to restart anyway)")
     _activate_cpu_perf(cfg)
-    run_cmd([get_runtime(), "restart", name])
+    lifecycle_restart(name, runtime=get_runtime(), runner=run_cmd)
     eff_port = (host_ports_from_info(info) or [args.port])[0]
     _wait_healthy_or_die(name, args.host, eff_port, timeout=_health_timeout_for(target, args))
     print(f"Restarted '{name}' ({target}) on http://{args.host}:{eff_port}")
@@ -438,7 +463,7 @@ def cmd_remove(args: argparse.Namespace) -> None:
     name = TARGETS[target]["container"]
     if not container_exists(name):
         die(f"container '{name}' does not exist")
-    run_cmd([get_runtime(), "rm", "-f", name])
+    lifecycle_remove(name, runtime=get_runtime(), runner=run_cmd)
     print(f"Removed '{name}'")
     _restore_cpu_perf_if_idle()
 
@@ -448,10 +473,7 @@ def cmd_logs(args: argparse.Namespace) -> None:
     name = TARGETS[target]["container"]
     if not container_exists(name):
         die(f"container '{name}' does not exist")
-    cmd = [get_runtime(), "logs"]
-    if args.follow:
-        cmd.append("--follow")
-    cmd.extend(["--tail", str(args.tail), name])
+    cmd = container_log_command(name, runtime=get_runtime(), follow=args.follow, tail=args.tail)
     try:
         run_cmd(cmd)
     except KeyboardInterrupt:
@@ -613,10 +635,10 @@ def cmd_update(args: argparse.Namespace) -> None:
 
     if was_running:
         print(f"Stopping running container '{name}'...")
-        run_cmd([rt, "stop", name])
+        lifecycle_stop(name, runtime=rt, runner=run_cmd)
 
     print(f"Removing old container '{name}'...")
-    run_cmd([rt, "rm", "-f", name])
+    lifecycle_remove(name, runtime=rt, runner=run_cmd)
 
     if saved_cmd and not args.reset_args:
         replayed_cmd = rewrite_create_command(
@@ -630,14 +652,30 @@ def cmd_update(args: argparse.Namespace) -> None:
             prev_port = (host_ports_from_info(info) if info else []) or [args.port]
             wait_for_port_free(args.host, prev_port[0])
             _activate_cpu_perf(cfg)
-            run_cmd(replayed_cmd)
+            lifecycle_create(
+                replayed_cmd,
+                runtime=rt,
+                name=name,
+                image=image,
+                restart=None,
+                start=should_start,
+                runner=run_cmd,
+            )
             new_info = container_info(name)
             eff_port = (host_ports_from_info(new_info) if new_info else []) or [args.port]
             _wait_healthy_or_die(name, args.host, eff_port[0], timeout=_health_timeout_for(target, args))
             print(f"Updated and started '{name}' ({target})")
         else:
             print(f"Recreating '{name}' in stopped state with previous arguments...")
-            run_cmd(replayed_cmd)
+            lifecycle_create(
+                replayed_cmd,
+                runtime=rt,
+                name=name,
+                image=image,
+                restart=None,
+                start=should_start,
+                runner=run_cmd,
+            )
             _restore_cpu_perf_if_idle()
             reason = " (--no-start)" if getattr(args, "no_start", False) else " (preserved prior state)"
             print(

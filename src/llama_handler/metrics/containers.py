@@ -10,6 +10,7 @@ from typing import Any
 
 from llama_handler.common import TARGETS, die, run_cmd
 from llama_handler.container import get_runtime, image_name_from_info
+from llama_handler.lifecycle import container_log_command, normalize_journal_logs
 
 
 @dataclass
@@ -106,9 +107,10 @@ def extract_container_meta(
 def fetch_container_logs(container_name: str, *, runtime: str | None = None) -> list[str]:
     """Fetch full container logs with RFC3339 timestamps (combining stdout + stderr in order)."""
     rt = runtime or get_runtime()
+    cmd = container_log_command(container_name, runtime=rt, timestamps=True)
     try:
         proc = subprocess.run(
-            [rt, "logs", "--timestamps", container_name],
+            cmd,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -119,4 +121,6 @@ def fetch_container_logs(container_name: str, *, runtime: str | None = None) -> 
     if proc.returncode != 0:
         detail = (proc.stdout or "").strip()
         die(f"failed to read logs for '{container_name}': {detail or f'exit {proc.returncode}'}")
+    if proc.stdout and cmd[0] == "journalctl" and "--output=json" in cmd:
+        return normalize_journal_logs(proc.stdout)
     return proc.stdout.splitlines() if proc.stdout else []
