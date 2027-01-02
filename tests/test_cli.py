@@ -159,6 +159,7 @@ def test_update_preserves_stopped_and_not_created_states_without_disrupting_sibl
         containers, "stop_other_running_targets", lambda *a, **kw: siblings_stopped.append("called")
     )
     monkeypatch.setattr(containers, "_wait_healthy_or_die", lambda *a, **kw: health_checked.append("called"))
+    monkeypatch.setattr(containers, "find_running_targets", lambda *a, **kw: [])
     monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
 
     parser = build_parser()
@@ -250,6 +251,7 @@ def test_update_running_refuses_busy_skips_unchanged_and_honors_no_start(monkeyp
             ImagePullResult(image=image, before_id="sha256:same123", after_id="sha256:same123"),
         )[1],
     )
+    monkeypatch.setattr(containers, "find_running_targets", lambda *a, **kw: [])
     monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: executed.append(list(cmd)))
 
     parser = build_parser()
@@ -323,6 +325,7 @@ def test_wait_healthy_or_die_fails_fast_when_container_exits(monkeypatch, capsys
     dumped: list[str] = []
     monkeypatch.setattr(engines, "try_api", lambda *a, **kw: None)
     monkeypatch.setattr(containers, "container_info", lambda name: {"State": {"Running": False}})
+    monkeypatch.setattr(containers, "find_running_targets", lambda *a, **kw: [])
     monkeypatch.setattr(containers, "print_container_logs", lambda name, tail=30: dumped.append(name))
 
     t0 = time.monotonic()
@@ -455,6 +458,7 @@ def test_cmd_stop_refuses_busy_and_cmd_reload_detects_missing_model(monkeypatch,
     monkeypatch.setattr(
         containers, "check_engine_busy", lambda h, p, e: BusyReport(True, 1, 0, ["m1: 1 active"])
     )
+    monkeypatch.setattr(containers, "find_running_targets", lambda *a, **kw: [])
     monkeypatch.setattr(containers, "run_cmd", lambda cmd, **kw: stopped.append(list(cmd)))
 
     parser = build_parser()
